@@ -6,8 +6,9 @@ browser Qdrant access, no fulltext. Search (title/authors/categories/summary)
 + filter (category buttons). Deterministic.
 
 Visual layer: QMU family tokens (dark warm ground, honey accent, wax text,
-violet for secondary scientific signal), Fraunces/Inter/JetBrains Mono loaded
-by <link> with system fallbacks, subtle honeycomb motif. Presentation only —
+violet for secondary scientific signal), Fraunces/Inter/JetBrains Mono
+self-hosted from ./fonts (latin subset, no third-party request) with system
+fallbacks so the page still reads if the woff2s are unavailable, subtle honeycomb motif. Presentation only —
 the catalog schema, the verified-status gate and every escape rule are
 unchanged, and the shipped <script> still runs verbatim under
 scripts/test_render.mjs.
@@ -23,9 +24,8 @@ HTML = r'''<!doctype html>
 <meta name="color-scheme" content="dark">
 <title>FIELDWORK — Research Library</title>
 <meta name="description" content="A deterministic catalog of papers ingested and verified by FIELDWORK. Metadata and official links only; no full text.">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400;0,9..144,600;0,9..144,700;1,9..144,400&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="preload" href="./fonts/Fraunces.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="./fonts/fonts.css">
 <style>
  :root{
   --bg:#120c07; --bg-2:#1a1209;
@@ -109,7 +109,7 @@ HTML = r'''<!doctype html>
   padding:.7rem .95rem .7rem 2.3rem; border-radius:10px; font-size:.95rem; font-family:var(--sans);
   transition:border-color .18s var(--ease), background .18s var(--ease);
  }
- .searchbox input::placeholder{color:#a89375}
+ .searchbox input::placeholder{color:var(--muted)}
  .searchbox input:hover{border-color:var(--line-hi)}
  .searchbox input:focus{border-color:var(--honey); background:#1e1409; outline:none}
  .searchbox svg{position:absolute; left:.8rem; top:50%; transform:translateY(-50%); width:15px; height:15px; stroke:var(--muted); fill:none; stroke-width:2; pointer-events:none}
