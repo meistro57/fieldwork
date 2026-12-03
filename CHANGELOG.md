@@ -29,6 +29,7 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
+- Front matter no longer becomes text chunks (#12): sections before the first body heading (Introduction/Background/numbered "1"/"I") are skipped when they're under 25% of the document; the Abstract section is skipped (it has its own vector); author, affiliation and contact paragraphs are stripped from leading sections even without a body heading (PRL-style papers); metadata-looking chunks are dropped. Tables and anything with LaTeX are never treated as metadata. Classifier tested on real front matter from the collection.
 - Post-write count mismatch now self-heals once without re-embedding: missing points are re-upserted (found via `ExistingIDs`), extra points re-pruned; only a mismatch that survives the repair pass fails (#11).
 - `qdrant.DeletePaperExcept` refuses an empty keep list instead of deleting every point for the paper (#11).
 - Re-ingest no longer deletes a paper's points before writing the new ones: upsert all, then prune points not in the new set, then confirm the count. A mid-upsert failure leaves existing points intact (#8).

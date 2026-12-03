@@ -31,15 +31,26 @@ type Options struct {
 	SkipSections []string
 	// MinTokens drops fragments too small to carry meaning.
 	MinTokens int
+	// DropFrontMatter skips everything before the first body heading
+	// (Introduction, Background, or a numbered "1"/"I" section): title,
+	// author and affiliation lines, and the abstract, which has its own
+	// vector. Applied only when such a heading exists and the front matter
+	// is under a quarter of the document.
+	DropFrontMatter bool
+	// DropMetadata skips chunks that read as author/affiliation/contact
+	// blocks rather than prose (see IsMetadata).
+	DropMetadata bool
 }
 
 // DefaultOptions mirrors the roadmap: 512-token windows, 64 overlap.
 func DefaultOptions() Options {
 	return Options{
-		MaxTokens:     512,
-		OverlapTokens: 64,
-		SkipSections:  []string{"references", "bibliography", "acknowledg", "acknowledgement", "acknowledgment"},
-		MinTokens:     16,
+		MaxTokens:       512,
+		OverlapTokens:   64,
+		SkipSections:    []string{"abstract", "references", "bibliography", "acknowledg", "acknowledgement", "acknowledgment"},
+		MinTokens:       16,
+		DropFrontMatter: true,
+		DropMetadata:    true,
 	}
 }
 
@@ -66,18 +77,28 @@ func Split(markdown string, opt Options) []Chunk {
 	}
 
 	sections := splitSections(markdown)
+	if opt.DropFrontMatter {
+		sections = dropFrontMatter(sections, len(markdown))
+	}
 	var out []Chunk
-	for _, sec := range sections {
+	for i, sec := range sections {
 		if skip(sec.name, opt.SkipSections) {
 			continue
 		}
-		body := clean(sec.body.String())
+		raw := sec.body.String()
+		if opt.DropMetadata && i < 2 && !bodyHeadingRe.MatchString(strings.Trim(sec.name, "*_ ")) {
+			raw = stripMetadataParagraphs(raw)
+		}
+		body := clean(raw)
 		if body == "" {
 			continue
 		}
 		for _, text := range window(body, opt.MaxTokens, opt.OverlapTokens) {
 			tokens := EstimateTokens(text)
 			if tokens < opt.MinTokens {
+				continue
+			}
+			if opt.DropMetadata && IsMetadata(text) {
 				continue
 			}
 			out = append(out, Chunk{
@@ -96,6 +117,98 @@ func Split(markdown string, opt Options) []Chunk {
 func EstimateTokens(s string) int {
 	n := utf8.RuneCountInString(s)
 	return (n + 3) / 4
+}
+
+var (
+	bodyHeadingRe = regexp.MustCompile(`(?i)^(?:(?:1|i)(?:\.|\s)\s*\S|(?:[0-9]+\.?\s+|[ivx]+\.?\s+)?(?:introduction|background|overview|motivation|preliminaries)\b)`)
+	sentenceEndRe = regexp.MustCompile(`[a-z0-9)\]][.!?](\s|$)`)
+	emailRe       = regexp.MustCompile(`\S+@\S+\.\S+`)
+	affilWordsRe  = regexp.MustCompile(`(?i)\b(university|universit[aä]t|institute|instituto|department|dept\.|laboratory|laboratories|school of|faculty|college|centre|center|academy|e-mail|email|orcid|corresponding author)\b`)
+	wordRe        = regexp.MustCompile(`[\p{L}][\p{L}'´\-.]*`)
+	mdLinkRe      = regexp.MustCompile(`\[([^\]]*)\]\([^)]*\)`)
+	urlRe         = regexp.MustCompile(`https?://\S+`)
+	htmlTagRe     = regexp.MustCompile(`</?[a-zA-Z][^>]*>`)
+)
+
+// metaClean strips link targets, URLs and HTML tags so they don't count as
+// words when judging whether text is metadata.
+func metaClean(s string) string {
+	s = mdLinkRe.ReplaceAllString(s, "$1")
+	s = urlRe.ReplaceAllString(s, " ")
+	return htmlTagRe.ReplaceAllString(s, " ")
+}
+
+// stripMetadataParagraphs drops author/affiliation/contact paragraphs from
+// front-of-paper text that wasn't split off by headings (e.g. PRL-style
+// papers whose first section holds authors, affiliations and abstract).
+func stripMetadataParagraphs(body string) string {
+	paras := strings.Split(body, "\n\n")
+	kept := paras[:0]
+	for _, p := range paras {
+		if strings.TrimSpace(p) == "" || IsMetadata(p) {
+			continue
+		}
+		kept = append(kept, p)
+	}
+	return strings.Join(kept, "\n\n")
+}
+
+// dropFrontMatter removes sections before the first body heading.
+func dropFrontMatter(sections []*section, docLen int) []*section {
+	for i, sec := range sections {
+		name := strings.TrimSpace(strings.Trim(sec.name, "*_ "))
+		if !bodyHeadingRe.MatchString(name) {
+			continue
+		}
+		if i == 0 {
+			return sections
+		}
+		front := 0
+		for _, s := range sections[:i] {
+			front += len(s.name) + s.body.Len()
+		}
+		if docLen > 0 && float64(front) > 0.25*float64(docLen) {
+			return sections // too much would go; headings are probably odd
+		}
+		return sections[i:]
+	}
+	return sections
+}
+
+// IsMetadata reports whether a chunk reads as an author/affiliation/contact
+// block instead of prose: no sentence punctuation, or dominated by
+// capitalised words, emails and affiliation terms. Chunks with LaTeX are
+// never treated as metadata.
+func IsMetadata(text string) bool {
+	signals := len(emailRe.FindAllString(text, -1))
+	text = metaClean(text)
+	if strings.Contains(text, "$") || strings.Contains(text, "\\begin{") || strings.Contains(text, "|") {
+		return false // math or a markdown table: content, not metadata
+	}
+	words := wordRe.FindAllString(text, -1)
+	if len(words) == 0 {
+		return true
+	}
+	caps := 0
+	for _, w := range words {
+		r := []rune(w)
+		if len(r) > 0 && r[0] >= 'A' && r[0] <= 'Z' || len(r) > 0 && r[0] > 127 && strings.ToUpper(string(r[0])) == string(r[0]) {
+			caps++
+		}
+	}
+	capRatio := float64(caps) / float64(len(words))
+	signals += len(affilWordsRe.FindAllString(text, -1))
+	sentences := len(sentenceEndRe.FindAllString(text, -1))
+
+	switch {
+	case capRatio > 0.6 && len(words) >= 3:
+		return true
+	case sentences == 0 && len(words) < 120 && (capRatio > 0.4 || signals > 0):
+		return true
+	case signals >= 3 && capRatio > 0.35:
+		return true
+	}
+	return false
 }
 
 func splitSections(markdown string) []*section {

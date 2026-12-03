@@ -115,7 +115,7 @@ plus keyword indexes on `arxiv_id`, `point_type`, `categories` and a datetime in
 
 | Point type | Named vector | Embedded content |
 |---|---|---|
-| `text_chunk` | `text` | Section-aware chunks, ~512 tokens with 64 overlap; References/Acknowledgments skipped |
+| `text_chunk` | `text` | Section-aware chunks, ~512 tokens with 64 overlap; front matter (title/authors/affiliations), Abstract, References and Acknowledgments skipped |
 | `abstract` | `abstract` | RSS abstract (preamble stripped); missing ones are backfilled from the arXiv API by ID; last resort the parsed Abstract section |
 | `chart` | `chart` | Figure image + caption + surrounding text, as one joint multimodal embedding |
 
