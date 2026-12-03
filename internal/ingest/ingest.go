@@ -19,6 +19,7 @@ import (
 	"fieldwork/internal/arxiv"
 	"fieldwork/internal/chunker"
 	"fieldwork/internal/embedder"
+	"fieldwork/internal/marker"
 	"fieldwork/internal/parsed"
 	"fieldwork/internal/qdrant"
 )
@@ -140,10 +141,7 @@ func (in *Ingester) Paper(ctx context.Context, meta arxiv.Paper, doc *parsed.Doc
 			res.ChartsSkipped++
 			continue
 		}
-		desc := strings.TrimSpace(strings.Join(nonEmpty(ch.Caption, ch.ContextBefore, ch.ContextAfter), "\n\n"))
-		parts := []embedder.Part{embedder.TextPart(embedder.FormatDocument(title, firstNonEmpty(desc, "figure")))}
-		parts = append(parts, embedder.ImagePNGPart(ch.ImageB64))
-		mm = append(mm, parts)
+		mm = append(mm, []embedder.Part{embedder.TextPart(ChartText(title, ch)), embedder.ImagePNGPart(ch.ImageB64)})
 		charts = append(charts, chartIn{ch.Index, ch.Name, ch.Caption, ch.ContextBefore, ch.ContextAfter})
 	}
 	if len(mm) > 0 {
@@ -198,6 +196,13 @@ func basePayload(id, title string, meta arxiv.Paper) map[string]any {
 		p["submitted_at"] = meta.SubmittedAt.UTC().Format(time.RFC3339)
 	}
 	return p
+}
+
+// ChartText is the text half of a chart's joint embedding: caption plus the
+// markdown around the figure, in document format.
+func ChartText(title string, ch marker.Chart) string {
+	desc := strings.TrimSpace(strings.Join(nonEmpty(ch.Caption, ch.ContextBefore, ch.ContextAfter), "\n\n"))
+	return embedder.FormatDocument(title, firstNonEmpty(desc, "figure"))
 }
 
 var (

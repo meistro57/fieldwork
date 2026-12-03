@@ -213,3 +213,75 @@ func (c *Client) call(ctx context.Context, method, path string, body any, out an
 	}
 	return res.StatusCode, nil
 }
+
+// Hit is a search or scroll result.
+type Hit struct {
+	ID      string         `json:"id"`
+	Score   float64        `json:"score"`
+	Payload map[string]any `json:"payload"`
+}
+
+// Search runs a nearest-neighbour query against one named vector.
+func (c *Client) Search(ctx context.Context, using string, vec []float32, limit int, filter map[string]any) ([]Hit, error) {
+	body := map[string]any{"query": vec, "using": using, "limit": limit, "with_payload": true}
+	if filter != nil {
+		body["filter"] = filter
+	}
+	var out struct {
+		Result struct {
+			Points []Hit `json:"points"`
+		} `json:"result"`
+	}
+	if _, err := c.call(ctx, http.MethodPost, "/collections/"+c.Collection+"/points/query", body, &out); err != nil {
+		return nil, err
+	}
+	return out.Result.Points, nil
+}
+
+// ScrollAll returns every point's payload matching filter (no vectors).
+func (c *Client) ScrollAll(ctx context.Context, filter map[string]any) ([]Hit, error) {
+	var all []Hit
+	var offset any
+	for {
+		body := map[string]any{"limit": 256, "with_payload": true, "with_vector": false}
+		if filter != nil {
+			body["filter"] = filter
+		}
+		if offset != nil {
+			body["offset"] = offset
+		}
+		var out struct {
+			Result struct {
+				Points     []Hit `json:"points"`
+				NextOffset any   `json:"next_page_offset"`
+			} `json:"result"`
+		}
+		if _, err := c.call(ctx, http.MethodPost, "/collections/"+c.Collection+"/points/scroll", body, &out); err != nil {
+			return nil, err
+		}
+		all = append(all, out.Result.Points...)
+		if out.Result.NextOffset == nil {
+			return all, nil
+		}
+		offset = out.Result.NextOffset
+	}
+}
+
+// Vectors fetches one named vector for the given point IDs.
+func (c *Client) Vectors(ctx context.Context, name string, ids []string) (map[string][]float32, error) {
+	var out struct {
+		Result []struct {
+			ID     string               `json:"id"`
+			Vector map[string][]float32 `json:"vector"`
+		} `json:"result"`
+	}
+	if _, err := c.call(ctx, http.MethodPost, "/collections/"+c.Collection+"/points",
+		map[string]any{"ids": ids, "with_vector": []string{name}, "with_payload": false}, &out); err != nil {
+		return nil, err
+	}
+	m := make(map[string][]float32, len(out.Result))
+	for _, r := range out.Result {
+		m[r.ID] = r.Vector[name]
+	}
+	return m, nil
+}

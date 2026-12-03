@@ -107,7 +107,32 @@ func (c *Client) fetchCategory(ctx context.Context, category string, limit int) 
 	params.Set("sortOrder", "descending")
 	params.Set("start", "0")
 	params.Set("max_results", fmt.Sprintf("%d", limit))
+	return c.query(ctx, params)
+}
 
+// FetchByIDs looks papers up by arXiv ID (versioned or not), up to 100 per
+// request. Used to backfill metadata such as abstracts for papers harvested
+// from sources that didn't carry it.
+func (c *Client) FetchByIDs(ctx context.Context, ids []string) ([]Paper, error) {
+	var all []Paper
+	for start := 0; start < len(ids); start += 100 {
+		end := start + 100
+		if end > len(ids) {
+			end = len(ids)
+		}
+		params := url.Values{}
+		params.Set("id_list", strings.Join(ids[start:end], ","))
+		params.Set("max_results", fmt.Sprintf("%d", end-start))
+		papers, err := c.query(ctx, params)
+		if err != nil {
+			return all, err
+		}
+		all = append(all, papers...)
+	}
+	return all, nil
+}
+
+func (c *Client) query(ctx context.Context, params url.Values) ([]Paper, error) {
 	endpoint := strings.TrimRight(c.BaseURL, "?") + "?" + params.Encode()
 	for attempt := 0; ; attempt++ {
 		if err := c.waitForRateLimit(ctx); err != nil {

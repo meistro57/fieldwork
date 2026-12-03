@@ -6,6 +6,9 @@ All notable changes to this project are documented in this file.
 
 ### Added (ingestion)
 
+- `fieldwork verify` / `make verify`: inventory, paper-level retrieval ranks for title→abstract, title→text, abstract→text, title→chart, and a chart-image test (stored vs text-only / image-only / joint re-embeddings, plus image-only search) with a verdict; optional `--query`.
+- Embed phase backfills missing abstracts from the arXiv API (`arxiv.Client.FetchByIDs`, batched `id_list`); fixes papers harvested before abstracts were stored getting no abstract point.
+- Qdrant client: `Search` (named-vector query), `ScrollAll`, `Vectors`.
 - `make env` / `scripts/sync-env.sh`: creates `.env` from the template or updates an existing one in place, keeping current values and custom keys, dropping retired `GEMINI_*` keys, with a timestamped backup. `.env.example` reorganized into commented sections.
 - `dig --phase embed`: chunks parsed papers, embeds them with `google/gemini-embedding-2` via OpenRouter, and upserts into Qdrant; `full` now runs harvest, parse, embed.
 - `internal/chunker`: section-aware chunking (~512 tokens, 64 overlap), skips References/Acknowledgments, captures LaTeX per chunk.

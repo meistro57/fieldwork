@@ -44,6 +44,7 @@ make logs          # wait for "marker models ready" (first run downloads several
 ./bin/fieldwork dig --phase embed --force       # re-embed "done" papers too
 ./bin/fieldwork dig --phase full --limit 5      # harvest, parse, embed
 ./bin/fieldwork status
+./bin/fieldwork verify --query "entanglement in spin chains"   # check retrieval + chart images
 ./bin/fieldwork query "non-adiabatic transitions"   # stub
 ```
 
@@ -57,6 +58,7 @@ make logs          # wait for "marker models ready" (first run downloads several
 - `make dig ARGS="--phase full --limit 5"`
 - `make parse ARGS="--force"`
 - `make embed ARGS="--workers 4"`
+- `make verify ARGS='--query "..."'` — retrieval and chart-image checks on the live collection
 - `make test-qdrant` — integration test against a live Qdrant (throwaway collection)
 - `make query QUERY="text"`
 - `make status`
@@ -110,7 +112,7 @@ plus keyword indexes on `arxiv_id`, `point_type`, `categories` and a datetime in
 | Point type | Named vector | Embedded content |
 |---|---|---|
 | `text_chunk` | `text` | Section-aware chunks, ~512 tokens with 64 overlap; References/Acknowledgments skipped |
-| `abstract` | `abstract` | RSS abstract (preamble stripped), else the parsed Abstract section |
+| `abstract` | `abstract` | RSS abstract (preamble stripped); missing ones are backfilled from the arXiv API by ID; last resort the parsed Abstract section |
 | `chart` | `chart` | Figure image + caption + surrounding text, as one joint multimodal embedding |
 
 - Model: `google/gemini-embedding-2` through OpenRouter's `/embeddings` endpoint.
@@ -124,6 +126,20 @@ plus keyword indexes on `arxiv_id`, `point_type`, `categories` and a datetime in
 - Images under ~1.5 KB (logos, glyphs) are skipped; at most `MAX_CHARTS_PER_PAPER` per paper.
 - Embed failures leave status `parsed` (retried next run) with the reason in meta `embed_error`.
 - The run ends with request count, tokens and OpenRouter cost.
+
+## Verifying the Collection
+`fieldwork verify` checks that ingestion actually works, using the live collection:
+
+1. **Inventory**: points per type, and which papers lack an abstract point.
+2. **Retrieval**: each paper's title and abstract are embedded as queries and searched
+   against each named vector (`title -> abstract`, `title -> text`, `abstract -> text`,
+   `title -> chart`). Reports paper-level top-1 / top-3 / MRR against chance.
+3. **Chart images**: for sample charts (`--charts N`), re-embeds text only, image only, and
+   text+image, compares each with the stored vector, and searches the `chart` vector with the
+   image alone. If the stored vector equals the text-only embedding, images are being ignored.
+4. `--query "..."` also prints the top hits per vector for a free-text question.
+
+Costs a few cents. Needs `OPENROUTER_API_KEY`; Redis is optional.
 
 ## Harvest + Parse Notes
 - RSS fetch uses `https://rss.arxiv.org/rss/{category}` per category.

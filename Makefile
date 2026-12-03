@@ -1,6 +1,6 @@
 BINARY=bin/fieldwork
 
-.PHONY: env build service service-gpu service-infra logs dig parse embed query status test test-qdrant clean
+.PHONY: env build service service-gpu service-infra logs dig parse embed query status verify test test-qdrant clean
 
 # Create .env from .env.example, or update it in place keeping your values
 env:
@@ -32,6 +32,10 @@ parse:
 
 embed:
 	go run ./cmd/fieldwork dig --phase embed $(ARGS)
+
+# Retrieval + multimodal sanity check against the live collection (costs cents)
+verify:
+	go run ./cmd/fieldwork verify $(ARGS)
 
 query:
 	go run ./cmd/fieldwork query "$(QUERY)" $(ARGS)

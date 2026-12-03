@@ -30,6 +30,7 @@ Observed top-level files/directories:
 - Embed only: `make embed ARGS="--workers 4"`
 - Qdrant integration test: `make test-qdrant` (needs live Qdrant)
 - Status check: `make status`
+- Collection check: `make verify ARGS='--query "..."'` (retrieval ranks per named vector + chart image test; needs OpenRouter key)
 - Harvest run: `make dig ARGS="--phase harvest --limit 5"`
 - Full run (harvest + parse): `make dig ARGS="--phase full --limit 5"`
 - Query stub: `make query QUERY="text"`
@@ -45,6 +46,7 @@ Observed top-level files/directories:
   - `--phase full` executes harvest, parse, embed (embed skipped if `OPENROUTER_API_KEY` unset).
   - Successful parses are saved to `PARSED_DIR/{id}.json`, meta gets `parsed_path` etc., status -> `parsed`.
   - Failures set status `failed` and meta `parse_error`.
+- `fieldwork verify [--charts N] [--query q]` checks inventory, cross-vector retrieval, and that chart vectors really contain the image.
 - `fieldwork query <text>` is still a stub.
 - `fieldwork status` prints env values and service checks.
 
@@ -148,6 +150,7 @@ Gotcha: `fieldwork status` exits non-zero if any service is unhealthy.
 - Charts: one multimodal input `{content:[{type:text}, {type:image_url, image_url:{url:"data:image/png;base64,..."}}]}` → one joint vector.
 - Qdrant collection has named vectors `text`, `abstract`, `chart`; each point fills exactly one. Query with `using: "text"` etc.
 - Point IDs = UUIDv5-style hash of (arxiv_id, type, index). Ingest embeds first, then DeletePaper + Upsert.
+- Embed phase backfills missing abstracts via arXiv API `id_list` (`arxiv.Client.FetchByIDs`) before embedding.
 - Changing `EMBEDDING_DIMENSIONS` after the collection exists fails fast; use a new `QDRANT_COLLECTION` or delete the old one.
 
 ## Next Build Order

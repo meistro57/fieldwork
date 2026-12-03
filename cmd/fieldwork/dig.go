@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"fieldwork/config"
+	"fieldwork/internal/arxiv"
 	"fieldwork/internal/chunker"
 	"fieldwork/internal/embedder"
 	"fieldwork/internal/harvester"
@@ -211,6 +212,12 @@ func runEmbed(ctx context.Context, out io.Writer, cfg *config.Config, s *store.R
 		return nil
 	}
 
+	if n, err := backfillAbstracts(ctx, s, arxiv.NewClient(nil, nil), ids); err != nil {
+		fmt.Fprintf(out, "embed: abstract backfill from arXiv failed (continuing): %v\n", err)
+	} else if n > 0 {
+		fmt.Fprintf(out, "embed: backfilled %d missing abstract(s) from the arXiv API\n", n)
+	}
+
 	qc := qdrant.New(cfg.QdrantURL, cfg.QdrantAPIKey, cfg.QdrantCollection)
 	created, err := qc.EnsureCollection(ctx, cfg.EmbeddingDimensions)
 	if err != nil {
@@ -326,6 +333,60 @@ func embedOne(ctx context.Context, cfg *config.Config, s *store.RedisStore, ing 
 		line += fmt.Sprintf(" (%d small/extra images skipped)", res.ChartsSkipped)
 	}
 	return line + fmt.Sprintf("  (%s)", res.Duration.Round(100*time.Millisecond)), res.Total(), nil
+}
+
+// abstractFetcher is satisfied by *arxiv.Client.
+type abstractFetcher interface {
+	FetchByIDs(ctx context.Context, ids []string) ([]arxiv.Paper, error)
+}
+
+// backfillAbstracts fetches abstracts from the arXiv API for papers whose
+// Redis meta has none (e.g. harvested before abstracts were stored), in one
+// batched request. Returns how many were filled.
+func backfillAbstracts(ctx context.Context, s *store.RedisStore, f abstractFetcher, ids []string) (int, error) {
+	var missing []string
+	for _, id := range ids {
+		if v, _ := s.GetMetaField(ctx, id, "abstract"); strings.TrimSpace(v) == "" {
+			missing = append(missing, id)
+		}
+	}
+	if len(missing) == 0 {
+		return 0, nil
+	}
+	papers, err := f.FetchByIDs(ctx, missing)
+	if err != nil {
+		return 0, err
+	}
+	byID := map[string]arxiv.Paper{}
+	for _, p := range papers {
+		byID[p.ID] = p
+		byID[stripVersion(p.ID)] = p
+	}
+	filled := 0
+	for _, id := range missing {
+		p, ok := byID[id]
+		if !ok {
+			p, ok = byID[stripVersion(id)]
+		}
+		if !ok || strings.TrimSpace(p.Abstract) == "" {
+			continue
+		}
+		fields := map[string]any{"abstract": p.Abstract}
+		if t, _ := s.GetMetaField(ctx, id, "title"); strings.TrimSpace(t) == "" && p.Title != "" {
+			fields["title"] = p.Title
+		}
+		if err := s.SetMetaFields(ctx, id, fields); err == nil {
+			filled++
+		}
+	}
+	return filled, nil
+}
+
+func stripVersion(id string) string {
+	if i := strings.LastIndex(id, "v"); i > 0 && i < len(id)-1 && strings.Trim(id[i+1:], "0123456789") == "" {
+		return id[:i]
+	}
+	return id
 }
 
 // ------------------------------------------------------------------ helpers

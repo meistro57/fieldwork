@@ -16,6 +16,7 @@ func newRootCommand(cfg *config.Config) *cobra.Command {
 	rootCmd.AddCommand(newDigCommand(cfg))
 	rootCmd.AddCommand(newQueryCommand(cfg))
 	rootCmd.AddCommand(newStatusCommand(cfg))
+	rootCmd.AddCommand(newVerifyCommand(cfg))
 
 	return rootCmd
 }
