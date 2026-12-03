@@ -4,7 +4,28 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- Added `six` to marker service requirements; marker-pdf 1.10 imports it without declaring it, so models never loaded.
+- Marker service now uses the marker-pdf 1.x API (`PdfConverter`, `create_model_dict`, `text_from_rendered`). The old `convert_single_pdf` lookup no longer exists in 1.x, so every parse silently returned empty markdown and was marked `parsed`.
+- `/parse` returns 503 when Marker cannot load and 422 when it produces no text, instead of an empty 200 payload.
+- `--force` is now implemented: `dig --phase parse --force` re-parses papers already `parsed` or `failed`.
+- Removed tracked build artifacts (`bin/fieldwork`, `__pycache__/*.pyc`).
+
 ### Added
+
+- `internal/parsed`: parse results persisted atomically to `PARSED_DIR/{id}.json`; Redis meta gains `parsed_path`, `parsed_at`, `parse_chars`, `parse_charts`, `parse_pages`, `parse_error`.
+- `dig --phase parse` to parse without harvesting; per-paper progress output.
+- `/health` reports Marker model readiness (`marker_state`, `marker_error`, `load_seconds`); models preload in a background thread; `fieldwork status` reads it.
+- Charts built from Marker's extracted images (base64 PNG, filename, context windows, `Figure N` caption).
+- `docker-compose.gpu.yml` and `make service-gpu` for NVIDIA GPU parsing; `marker_models` volume caches model weights.
+- `make service-infra`, `make logs`, `make parse`, `make test`.
+
+### Changed
+
+- Qdrant and Redis moved behind the `infra` compose profile; `make service` starts Marker only, avoiding port clashes with existing instances.
+- Marker published on host port `MARKER_HOST_PORT` (default 8010); `.env.example` now sets `MARKER_SERVICE_URL=http://localhost:8010` and `MARKER_PDF_ROOT=/data/pdfs`.
+- Default `MARKER_SERVICE_TIMEOUT_SECONDS` raised from 120 to 600 for CPU parsing.
 
 - Added GitHub Actions CI workflow at `.github/workflows/ci.yml` for Go tests and marker service Python syntax validation.
 - Added `.gitignore` entries for local environment artifacts (`.env`, `venv/`, `bin/fieldwork`).

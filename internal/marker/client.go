@@ -19,15 +19,18 @@ type Client struct {
 }
 
 type ParseResult struct {
-	Markdown    string   `json:"markdown"`
-	Title       string   `json:"title"`
-	Sections    []string `json:"sections"`
-	Charts      []Chart  `json:"charts"`
-	LatexBlocks []string `json:"latex_blocks"`
+	Markdown     string   `json:"markdown"`
+	Title        string   `json:"title"`
+	Sections     []string `json:"sections"`
+	Charts       []Chart  `json:"charts"`
+	LatexBlocks  []string `json:"latex_blocks"`
+	PageCount    int      `json:"page_count"`
+	ParseSeconds float64  `json:"parse_seconds"`
 }
 
 type Chart struct {
 	Index         int    `json:"index"`
+	Name          string `json:"name"`
 	ImageB64      string `json:"image_b64"`
 	ContextBefore string `json:"context_before"`
 	ContextAfter  string `json:"context_after"`
@@ -40,7 +43,7 @@ type parseRequest struct {
 
 func NewClient(baseURL string, timeout time.Duration) *Client {
 	if timeout <= 0 {
-		timeout = 120 * time.Second
+		timeout = 600 * time.Second
 	}
 
 	return &Client{

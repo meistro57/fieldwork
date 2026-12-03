@@ -1,7 +1,7 @@
 # AGENTS Guide for FIELDWORK
 
 ## Repository State
-Milestone 0 and Milestone 1 are complete. Milestone 2 parsing foundation is implemented.
+Milestones 0, 1 and 2 are complete. Parse results persist to `PARSED_DIR/{id}.json`. Next: M3 (chunking + Gemini embeddings).
 
 Observed top-level files/directories:
 - `cmd/fieldwork/` Cobra CLI (`dig`, `query`, `status`)
@@ -11,13 +11,17 @@ Observed top-level files/directories:
 - `internal/rss/` arXiv RSS feed XML client
 - `internal/harvester/` PDF harvest workflow
 - `internal/marker/` Go client for Marker service parse endpoint
+- `internal/parsed/` atomic JSON persistence of parse results (`Save`, `Load`, `Path`)
 - `internal/store/` Redis store helpers (status/meta/dig keys)
 - `python/marker_service/` FastAPI parse service
 - `.env.example`, `Makefile`, `docker-compose.yml`, `README.md`, `ROADMAP.md`
 
 ## Verified Commands
 - Build: `make build`
-- Start services: `make service`
+- Start Marker only: `make service` (host port 8010; Qdrant/Redis assumed already running)
+- Start Marker + Qdrant + Redis: `make service-infra`
+- Marker with GPU: `make service-gpu`
+- Parse only: `make parse ARGS="--force"`
 - Status check: `make status`
 - Harvest run: `make dig ARGS="--phase harvest --limit 5"`
 - Full run (harvest + parse): `make dig ARGS="--phase full --limit 5"`
@@ -29,9 +33,10 @@ Observed top-level files/directories:
 ## CLI Behavior (Current)
 - `fieldwork dig`
   - `--phase harvest` executes Milestone 1 pipeline.
-  - `--phase full` executes harvest, then parses all papers currently in Redis status `downloaded` using marker service.
-  - Parsed papers are moved to `parsed`; parse failures are moved to `failed`.
-  - Supports `--category`, `--limit`, `--force` flags (`force` still parsed but not behaviorally implemented).
+  - `--phase parse` parses papers in status `downloaded` (plus `parsed`/`failed` with `--force`).
+  - `--phase full` executes harvest, then parse.
+  - Successful parses are saved to `PARSED_DIR/{id}.json`, meta gets `parsed_path` etc., status -> `parsed`.
+  - Failures set status `failed` and meta `parse_error`.
 - `fieldwork query <text>` is still a stub.
 - `fieldwork status` prints env values and service checks.
 
@@ -80,11 +85,12 @@ Gotcha: `fieldwork status` exits non-zero if any service is unhealthy.
 
 ## Milestone 2 Foundation Details
 ### Marker service (`python/marker_service/main.py`)
-- `GET /health` returns `{status, marker_version}`.
-- `POST /parse` validates `pdf_path`, attempts Marker `convert_single_pdf`, and normalizes output into:
-  - `markdown`, `title`, `sections`, `charts`, `latex_blocks`
-- If Marker module import fails, returns a fallback empty markdown payload with derived title.
-- Chart extraction accepts several metadata key variants (`charts|figures|images`, image base64 key variants), validates base64, and derives ±200-char context from markdown.
+- Uses marker-pdf 1.x: `PdfConverter(artifact_dict=create_model_dict())` + `text_from_rendered`. (`convert_single_pdf` does NOT exist in 1.x.)
+- `MarkerEngine` loads models once (background preload at startup) and serializes conversions.
+- `GET /health` returns `{status, marker_version, marker_state, marker_error, load_seconds}`; 503 when state is `error`.
+- `POST /parse` returns `markdown`, `title`, `sections`, `charts`, `latex_blocks`, `page_count`, `parse_seconds`.
+  - 404 missing file, 422 empty markdown, 503 marker unavailable, 500 conversion error. Never a silent empty 200.
+- Charts come from Marker's `images` dict ({filename: PIL.Image}) located via `![](filename)` refs in markdown.
 
 ### Go marker client (`internal/marker/client.go`)
 - `Parse(pdfPath string) (*ParseResult, error)`
@@ -113,6 +119,8 @@ Gotcha: `fieldwork status` exits non-zero if any service is unhealthy.
   - status/meta/dig key helpers using miniredis
 - `internal/harvester/harvester_test.go`
   - end-to-end harvest of one paper via httptest + miniredis
+- `internal/parsed/parsed_test.go`
+  - save/load round trip, old-style ID flattening, empty input rejection
 - `internal/marker/client_test.go`
   - parse success
   - retry-once behavior
@@ -121,14 +129,13 @@ Gotcha: `fieldwork status` exits non-zero if any service is unhealthy.
 ## Non-Obvious Gotchas
 - Harvest requires live network access to arXiv RSS feeds (default) unless tests/mocks are used.
 - arXiv IDs include version suffixes (example: `2401.12345v1`), and that exact ID is used for PDF filename and Redis key segment.
-- `force` flag is parsed by CLI but not yet enforced in harvester/full-pipeline logic.
-- `dig --phase full` currently depends on marker service availability; no local fallback in Go client path.
+- `--force` affects parsing only; harvest still skips existing PDFs.
+- Parsing depends on the marker service; the first parse after startup waits for model load (several GB download on first ever run, cached in `marker_models` volume).
+- Compose publishes Marker on host port 8010 by default because 8000 is commonly taken.
 - If Marker runs in a container with a different mount path, set `MARKER_PDF_ROOT` so parse requests use container-visible PDF paths.
-- Marker Python dependency may not be present in host env unless installed from `python/marker_service/requirements.txt`; service still returns fallback parse payload when Marker import fails.
 
 ## Next Build Order
 Follow roadmap sequence:
-1. Complete M2 internals (real Marker conversion output schema persistence)
-2. M3 Gemini embedding layer + chunking
-3. M4 Qdrant ingestion + pipeline orchestration
-4. M5 full resumable dig behavior (`force`, queue workers, progress)
+1. M3 Gemini embedding layer + chunking
+2. M4 Qdrant ingestion + pipeline orchestration
+3. M5 full resumable dig behavior (`force`, queue workers, progress)

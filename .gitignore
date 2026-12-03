@@ -1,3 +1,6 @@
 .env
 venv/
-bin/fieldwork
+bin/
+data/
+__pycache__/
+*.pyc

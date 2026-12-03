@@ -26,6 +26,7 @@ type Config struct {
 	PipelineWorkers               int
 	PDFCacheDir                   string
 	MarkerPDFRoot                 string
+	ParsedDir                     string
 	LogLevel                      string
 }
 
@@ -40,7 +41,7 @@ func Load() (*Config, error) {
 		GeminiEmbeddingModel:          getString("GEMINI_EMBEDDING_MODEL", "text-embedding-004"),
 		GeminiEmbeddingDimensions:     getInt("GEMINI_EMBEDDING_DIMENSIONS", 3072),
 		MarkerServiceURL:              getString("MARKER_SERVICE_URL", "http://localhost:8000"),
-		MarkerServiceTimeoutSeconds:   getInt("MARKER_SERVICE_TIMEOUT_SECONDS", 120),
+		MarkerServiceTimeoutSeconds:   getInt("MARKER_SERVICE_TIMEOUT_SECONDS", 600),
 		QdrantURL:                     getString("QDRANT_URL", "http://localhost:6333"),
 		QdrantCollection:              getString("QDRANT_COLLECTION", "fieldwork"),
 		RedisURL:                      getString("REDIS_URL", "redis://localhost:6379"),
@@ -49,6 +50,7 @@ func Load() (*Config, error) {
 		PipelineWorkers:               getInt("PIPELINE_WORKERS", 3),
 		PDFCacheDir:                   getString("PDF_CACHE_DIR", "./data/pdfs"),
 		MarkerPDFRoot:                 getString("MARKER_PDF_ROOT", ""),
+		ParsedDir:                     getString("PARSED_DIR", "./data/parsed"),
 		LogLevel:                      getString("LOG_LEVEL", "info"),
 	}
 
@@ -100,6 +102,9 @@ func (c *Config) Validate() error {
 	}
 	if strings.TrimSpace(c.PDFCacheDir) == "" {
 		errs = append(errs, "PDF_CACHE_DIR cannot be empty")
+	}
+	if strings.TrimSpace(c.ParsedDir) == "" {
+		errs = append(errs, "PARSED_DIR cannot be empty")
 	}
 	if strings.TrimSpace(c.LogLevel) == "" {
 		errs = append(errs, "LOG_LEVEL cannot be empty")

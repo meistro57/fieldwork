@@ -1,10 +1,30 @@
+# Default: `docker compose up -d marker_service` starts only the Marker parser.
+# Qdrant and Redis sit behind the "infra" profile so a machine that already
+# runs them (ports 6333 / 6379) doesn't collide:
+#   docker compose --profile infra up -d
 services:
+  marker_service:
+    build:
+      context: ./python/marker_service
+    ports:
+      - "${MARKER_HOST_PORT:-8010}:8000"
+    environment:
+      MARKER_PRELOAD: "1"
+      LOG_LEVEL: "INFO"
+    volumes:
+      - ./data:/data
+      # Marker/Surya model weights (several GB) survive container rebuilds.
+      - marker_models:/root/.cache
+    restart: unless-stopped
+
   redis:
+    profiles: ["infra"]
     image: redis:7-alpine
     ports:
       - "6379:6379"
 
   qdrant:
+    profiles: ["infra"]
     image: qdrant/qdrant:v1.13.6
     ports:
       - "6333:6333"
@@ -12,16 +32,6 @@ services:
     volumes:
       - qdrant_storage:/qdrant/storage
 
-  marker_service:
-    build:
-      context: ./python/marker_service
-    ports:
-      - "8000:8000"
-    volumes:
-      - ./data:/data
-    depends_on:
-      - redis
-      - qdrant
-
 volumes:
   qdrant_storage:
+  marker_models:
