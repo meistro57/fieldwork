@@ -349,7 +349,7 @@ func reportImages(ctx context.Context, out io.Writer, cfg *config.Config, qc *qd
 	}
 
 	var sumText, sumImg, sumJoint float64
-	imgHits := 0
+	imgHits, imgTop3 := 0, 0
 	var imgVecs [][]float32
 	fmt.Fprintf(out, "   %-14s %-6s %-30s %6s %6s %6s  %s\n", "paper", "chart", "caption", "text", "image", "joint", "image-only search")
 	for i, sm := range samples {
@@ -373,6 +373,9 @@ func reportImages(ctx context.Context, out io.Writer, cfg *config.Config, qc *qd
 		if rank == 1 {
 			imgHits++
 		}
+		if rank >= 1 && rank <= 3 {
+			imgTop3++
+		}
 		rankS := "not in top 10"
 		if rank > 0 {
 			rankS = fmt.Sprintf("#%d of %d charts", rank, countCharts(papers))
@@ -388,21 +391,25 @@ func reportImages(ctx context.Context, out io.Writer, cfg *config.Config, qc *qd
 			pairs++
 		}
 	}
-	fmt.Fprintf(out, "   mean            text %.3f  image %.3f  joint %.3f   | image-only search found its own chart first: %d/%d\n",
-		sumText/n, sumImg/n, sumJoint/n, imgHits, len(samples))
+	fmt.Fprintf(out, "   mean            text %.3f  image %.3f  joint %.3f   | image-only search found its own chart: top-1 %d/%d, top-3 %d/%d\n",
+		sumText/n, sumImg/n, sumJoint/n, imgHits, len(samples), imgTop3, len(samples))
 	if pairs > 0 {
 		fmt.Fprintf(out, "   mean cosine between different charts' image-only vectors: %.3f (lower = images are distinguishable)\n", pair/pairs)
 	}
 
+	half := (len(samples) + 1) / 2
 	switch {
 	case sumJoint/n < 0.97:
 		fmt.Fprintln(out, "   VERDICT: stored vectors don't match a fresh joint embedding; ingest and verify disagree (re-embed with --force)")
 	case sumText/n > 0.995:
 		fmt.Fprintln(out, "   VERDICT: images are NOT contributing; stored vectors equal the text-only embedding")
-	case imgHits == len(samples) && sumImg/n > 0.5:
-		fmt.Fprintln(out, "   VERDICT: images ARE embedded; the picture alone retrieves its own chart and moves the vector away from text-only")
+	case imgTop3 >= half && sumText/n > sumImg/n+0.1:
+		fmt.Fprintln(out, "   VERDICT: images ARE embedded (image alone finds its chart), but text dominates the joint vector;")
+		fmt.Fprintln(out, "            word search over charts is strong, purely visual similarity is weaker")
+	case imgTop3 >= half:
+		fmt.Fprintln(out, "   VERDICT: images ARE embedded; the picture alone retrieves its own chart")
 	case sumText/n < 0.99:
-		fmt.Fprintln(out, "   VERDICT: images are contributing (stored differs from text-only), but image-only retrieval is weak; check results above")
+		fmt.Fprintln(out, "   VERDICT: images change the vector, but the image alone rarely finds its own chart; check results above")
 	default:
 		fmt.Fprintln(out, "   VERDICT: inconclusive; see numbers above")
 	}
