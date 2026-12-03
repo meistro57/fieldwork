@@ -29,6 +29,7 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
+- Abstract copies in body text are removed before chunking (`ingest.StripAbstractDuplicate`): papers without an "Abstract" heading kept their abstract as prose, which became a cross-paper hub (2612.02613 drew 4 of 10 cross-paper probes). Paragraphs in the first 30% whose content words are ≥85% contained in the stored abstract are dropped; calibrated on real papers (abstract copies 1.00, body 0.15, abstract-restating intro 0.67) (#12).
 - Front matter no longer becomes text chunks (#12): sections before the first body heading (Introduction/Background/numbered "1"/"I") are skipped when they're under 25% of the document; the Abstract section is skipped (it has its own vector); author, affiliation and contact paragraphs are stripped from leading sections even without a body heading (PRL-style papers); metadata-looking chunks are dropped. Tables and anything with LaTeX are never treated as metadata. Classifier tested on real front matter from the collection.
 - Post-write count mismatch now self-heals once without re-embedding: missing points are re-upserted (found via `ExistingIDs`), extra points re-pruned; only a mismatch that survives the repair pass fails (#11).
 - `qdrant.DeletePaperExcept` refuses an empty keep list instead of deleting every point for the paper (#11).

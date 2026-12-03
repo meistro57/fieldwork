@@ -293,6 +293,31 @@ func (s *stuckStore) Upsert(ctx context.Context, pts []qdrant.Point) error {
 	return nil
 }
 
+// Issue #12 follow-up: PRL-style papers keep their abstract as body prose;
+// that copy must not become a text chunk (it acted as a cross-paper hub).
+func TestStripAbstractDuplicate(t *testing.T) {
+	abs := "The resource theory of entanglement (ET) and those for fermionic non-Gaussianity, both at fixed particle number (FPNG) and without this restriction (NG), are generally treated as distinct. Here we show that every invertible local operation in ET can be realized as a branch of an FPNG instrument."
+	intro := "Introduction—Quantum resource theories characterize quantum states and their transformations relative to a prescribed set of free operations. In ET, these are local operations and classical communication, which can prepare precisely the convex hull of pure product states."
+	body := strings.Repeat("Later sections develop the fermionic instrument construction in detail with explicit examples. ", 60)
+	md := "# Nested resource theories\n\n" + abs + "\n\n" + intro + "\n\n" + body
+
+	got := StripAbstractDuplicate(md, abs)
+	if strings.Contains(got, "can be realized as a branch") {
+		t.Fatal("abstract copy kept")
+	}
+	if !strings.Contains(got, "Introduction—Quantum resource theories") || !strings.Contains(got, "Later sections") {
+		t.Fatal("body prose removed")
+	}
+	if StripAbstractDuplicate(md, "") != md {
+		t.Fatal("no abstract must mean no change")
+	}
+	// a repeat of the abstract deep in the body (e.g. a conclusion) is kept
+	late := "# T\n\n" + body + "\n\n" + abs
+	if !strings.Contains(StripAbstractDuplicate(late, abs), "can be realized as a branch") {
+		t.Fatal("late paragraph removed; only the front 30% is eligible")
+	}
+}
+
 func TestAbstractFromMarkdown(t *testing.T) {
 	md := "# Title\n\n## Abstract\n\nThe abstract body.\n\n## 1 Introduction\n\nIntro."
 	if got := AbstractFromMarkdown(md); got != "The abstract body." {
