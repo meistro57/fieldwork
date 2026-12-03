@@ -22,7 +22,7 @@ See `ROADMAP.md` for milestone tracker and acceptance criteria.
 
 ## Quickstart
 ```bash
-cp .env.example .env
+make env           # creates .env (or updates it, keeping your values); then set OPENROUTER_API_KEY
 make build
 
 # Already running Qdrant (6333) and Redis (6379)? Start only Marker:
@@ -48,6 +48,7 @@ make logs          # wait for "marker models ready" (first run downloads several
 ```
 
 ## Make Targets
+- `make env` — create `.env` from `.env.example`, or update an existing one in place (values kept, backup saved)
 - `make build`
 - `make service` — Marker container only (host port `MARKER_HOST_PORT`, default 8010)
 - `make service-gpu` — Marker with NVIDIA GPU (`docker-compose.gpu.yml`)

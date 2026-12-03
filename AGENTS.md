@@ -21,6 +21,7 @@ Observed top-level files/directories:
 - `.env.example`, `Makefile`, `docker-compose.yml`, `README.md`, `ROADMAP.md`
 
 ## Verified Commands
+- Env file: `make env` (`scripts/sync-env.sh`: creates/updates `.env` from `.env.example`, keeps values, drops retired GEMINI_* keys, backs up to `.env.bak.*`)
 - Build: `make build`
 - Start Marker only: `make service` (host port 8010; Qdrant/Redis assumed already running)
 - Start Marker + Qdrant + Redis: `make service-infra`

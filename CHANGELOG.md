@@ -6,6 +6,7 @@ All notable changes to this project are documented in this file.
 
 ### Added (ingestion)
 
+- `make env` / `scripts/sync-env.sh`: creates `.env` from the template or updates an existing one in place, keeping current values and custom keys, dropping retired `GEMINI_*` keys, with a timestamped backup. `.env.example` reorganized into commented sections.
 - `dig --phase embed`: chunks parsed papers, embeds them with `google/gemini-embedding-2` via OpenRouter, and upserts into Qdrant; `full` now runs harvest, parse, embed.
 - `internal/chunker`: section-aware chunking (~512 tokens, 64 overlap), skips References/Acknowledgments, captures LaTeX per chunk.
 - `internal/embedder`: OpenRouter `/embeddings` client with batching, 429/5xx retries honouring `Retry-After`, dimension checks, L2 normalization, usage/cost tracking, multimodal (text + image) inputs, and Gemini Embedding 2 query/document formatting.

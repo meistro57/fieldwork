@@ -1,6 +1,10 @@
 BINARY=bin/fieldwork
 
-.PHONY: build service service-gpu service-infra logs dig parse embed query status test test-qdrant clean
+.PHONY: env build service service-gpu service-infra logs dig parse embed query status test test-qdrant clean
+
+# Create .env from .env.example, or update it in place keeping your values
+env:
+	@bash scripts/sync-env.sh
 
 build:
 	mkdir -p bin
