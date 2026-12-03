@@ -311,10 +311,11 @@ func TestStripAbstractDuplicate(t *testing.T) {
 	if StripAbstractDuplicate(md, "") != md {
 		t.Fatal("no abstract must mean no change")
 	}
-	// a repeat of the abstract deep in the body (e.g. a conclusion) is kept
-	late := "# T\n\n" + body + "\n\n" + abs
+	// a repeat of the abstract deep in a long body (e.g. a conclusion) is kept
+	long := strings.Repeat("Later sections develop the fermionic instrument construction in detail with explicit examples. ", 200)
+	late := "# T\n\n" + long + "\n\n" + abs
 	if !strings.Contains(StripAbstractDuplicate(late, abs), "can be realized as a branch") {
-		t.Fatal("late paragraph removed; only the front 30% is eligible")
+		t.Fatal("late paragraph removed; only the start (max of 30% / 8000 chars) is eligible")
 	}
 }
 

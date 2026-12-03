@@ -329,13 +329,19 @@ func embedOne(ctx context.Context, cfg *config.Config, s *store.RedisStore, ing 
 	}
 
 	_ = s.SetMetaFields(ctx, id, map[string]any{
-		"embedded_at":     time.Now().UTC().Format(time.RFC3339),
-		"embedding_model": cfg.EmbeddingModel,
-		"points_text":     res.TextPoints,
-		"points_abstract": res.AbstractPoints,
-		"points_chart":    res.ChartPoints,
-		"embed_error":     "",
-		"chunk_error":     "",
+		"embedded_at":          time.Now().UTC().Format(time.RFC3339),
+		"embedding_model":      cfg.EmbeddingModel,
+		"points_text":          res.TextPoints,
+		"points_abstract":      res.AbstractPoints,
+		"points_chart":         res.ChartPoints,
+		"embed_error":          "",
+		"chunk_error":          "",
+		"front_matter_dropped": res.Chunking.FrontMatterDropped,
+		"front_matter_chars":   res.Chunking.FrontMatterChars,
+		"front_matter_note":    res.Chunking.FrontMatterNote,
+		"metadata_paragraphs":  res.Chunking.MetadataParagraphs,
+		"metadata_chunks":      res.Chunking.MetadataChunks,
+		"abstract_copy_chars":  res.AbstractCopyChars,
 	})
 	if err := s.SetStatus(ctx, id, "done"); err != nil {
 		return fail(fmt.Errorf("set status: %w", err))
@@ -343,6 +349,22 @@ func embedOne(ctx context.Context, cfg *config.Config, s *store.RedisStore, ing 
 	line := fmt.Sprintf("%d text, %d abstract, %d charts", res.TextPoints, res.AbstractPoints, res.ChartPoints)
 	if res.ChartsSkipped > 0 {
 		line += fmt.Sprintf(" (%d small/extra images skipped)", res.ChartsSkipped)
+	}
+	var removed []string
+	if res.Chunking.FrontMatterDropped {
+		removed = append(removed, fmt.Sprintf("front matter %d chars", res.Chunking.FrontMatterChars))
+	}
+	if res.AbstractCopyChars > 0 {
+		removed = append(removed, fmt.Sprintf("abstract copy %d chars", res.AbstractCopyChars))
+	}
+	if n := res.Chunking.MetadataParagraphs + res.Chunking.MetadataChunks; n > 0 {
+		removed = append(removed, fmt.Sprintf("%d metadata block(s)", n))
+	}
+	if len(removed) > 0 {
+		line += "  [removed: " + strings.Join(removed, ", ") + "]"
+	}
+	if res.Chunking.FrontMatterNote != "" {
+		line += "  [NOTE " + res.Chunking.FrontMatterNote + "]"
 	}
 	return line + fmt.Sprintf("  (%s)", res.Duration.Round(100*time.Millisecond)), res.Total(), nil
 }

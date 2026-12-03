@@ -155,8 +155,8 @@ Gotcha: `fieldwork status` exits non-zero if any service is unhealthy.
 - Charts: one multimodal input `{content:[{type:text}, {type:image_url, image_url:{url:"data:image/png;base64,..."}}]}` → one joint vector.
 - Qdrant collection has named vectors `text`, `abstract`, `chart`; each point fills exactly one. Query with `using: "text"` etc.
 - Point IDs = UUIDv5-style hash of (arxiv_id, type, index). Ingest order: embed all → Upsert all → DeletePaperExcept(new IDs) → Count check, with one repair pass on mismatch (re-upsert missing via ExistingIDs, re-prune). Never delete before a full successful upsert. `DeletePaperExcept` refuses an empty keep list; use `DeletePaper` to clear a paper deliberately.
-- Chunker drops front matter: sections before the first body heading (if <25% of doc), the Abstract section, metadata paragraphs in leading sections, and metadata-looking chunks (`chunker.IsMetadata`; never tables or LaTeX). Re-embed with `--force` after chunker changes.
-- Before chunking, `ingest.StripAbstractDuplicate` drops body paragraphs (first 30%) that repeat the stored abstract (≥85% content-word containment).
+- Chunker drops front matter: sections before the first body heading when ≤25% of doc OR (≤6,000 chars and ≤2 prose paragraphs); otherwise kept with a `FrontMatterNote` (never drop prose-heavy regions blind). Use `chunker.SplitReport` to see what was removed; the Abstract section, metadata paragraphs in leading sections, and metadata-looking chunks (`chunker.IsMetadata`; never tables or LaTeX). Re-embed with `--force` after chunker changes.
+- Before chunking, `ingest.StripAbstractDuplicate` drops body paragraphs (first max(30%, 8000 chars)) that repeat the stored abstract (≥85% content-word containment).
 - Chunk validation (`ingest.ValidateChunks`) runs before embedding: contiguous 0..n-1, ≥15% coverage for docs >2000 chars; failure → status `failed`, meta `chunk_error`.
 - Embed phase backfills missing abstracts via arXiv API `id_list` (`arxiv.Client.FetchByIDs`) before embedding.
 - Changing `EMBEDDING_DIMENSIONS` after the collection exists fails fast; use a new `QDRANT_COLLECTION` or delete the old one.

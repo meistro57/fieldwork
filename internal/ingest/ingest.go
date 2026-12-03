@@ -53,6 +53,9 @@ type Result struct {
 	ChartPoints    int
 	ChartsSkipped  int
 	Duration       time.Duration
+	// What was removed before embedding (issue #13: make it observable).
+	AbstractCopyChars int
+	Chunking          chunker.Report
 }
 
 // Total points written.
@@ -88,10 +91,11 @@ func (in *Ingester) Paper(ctx context.Context, meta arxiv.Paper, doc *parsed.Doc
 	if abstract == "" {
 		abstract = AbstractFromMarkdown(md)
 	}
-	md = StripAbstractDuplicate(md, abstract)
+	md, res.AbstractCopyChars = stripAbstractDuplicate(md, abstract)
 
 	// ---- text chunks
-	chunks := chunker.Split(md, in.Opts.Chunk)
+	chunks, rep := chunker.SplitReport(md, in.Opts.Chunk)
+	res.Chunking = rep
 	if err := ValidateChunks(chunks, md); err != nil {
 		return res, err
 	}
@@ -391,15 +395,23 @@ func firstNonEmpty(xs ...string) string {
 	return ""
 }
 
-// StripAbstractDuplicate removes paragraphs in the first 30% of the
-// markdown that repeat the paper's abstract (>=85% of their content words
+// StripAbstractDuplicate removes paragraphs near the start of the markdown
+// (first 30% or first 8,000 chars, whichever is larger, so a long author
+// list on a short paper can't push the abstract out of range) that repeat
+// the paper's abstract (>=85% of their content words
 // appear in it). Calibrated on real papers: abstract copies score 1.00, body
 // paragraphs 0.15, and an introduction that restates the abstract 0.67.
 func StripAbstractDuplicate(md, abstract string) string {
+	out, _ := stripAbstractDuplicate(md, abstract)
+	return out
+}
+
+func stripAbstractDuplicate(md, abstract string) (string, int) {
 	if len(contentWords(abstract)) < 20 {
-		return md
+		return md, 0
 	}
-	limit := len(md) * 3 / 10
+	limit := max(len(md)*3/10, 8000)
+	removed := 0
 	paras := strings.Split(md, "\n\n")
 	kept := make([]string, 0, len(paras))
 	pos := 0
@@ -407,11 +419,12 @@ func StripAbstractDuplicate(md, abstract string) string {
 		start := pos
 		pos += len(para) + 2
 		if start <= limit && len(contentWords(para)) >= 20 && AbstractContainment(para, abstract) >= 0.85 {
+			removed += len(para)
 			continue
 		}
 		kept = append(kept, para)
 	}
-	return strings.Join(kept, "\n\n")
+	return strings.Join(kept, "\n\n"), removed
 }
 
 // AbstractContainment is the share of a paragraph's distinct content words

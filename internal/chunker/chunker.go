@@ -8,6 +8,7 @@
 package chunker
 
 import (
+	"fmt"
 	"regexp"
 	"strings"
 	"unicode/utf8"
@@ -67,8 +68,25 @@ type section struct {
 	body strings.Builder
 }
 
+// Report says what Split removed, so a paper whose front matter was kept
+// (or dropped) is visible rather than inferred from point counts.
+type Report struct {
+	FrontMatterDropped bool   // sections before the first body heading were skipped
+	FrontMatterChars   int    // size of that region (dropped or kept)
+	FrontMatterNote    string // why it was kept, when it was
+	MetadataParagraphs int    // author/affiliation paragraphs stripped
+	MetadataChunks     int    // whole chunks dropped as metadata
+}
+
 // Split chunks a markdown document.
 func Split(markdown string, opt Options) []Chunk {
+	chunks, _ := SplitReport(markdown, opt)
+	return chunks
+}
+
+// SplitReport chunks a markdown document and reports what was removed.
+func SplitReport(markdown string, opt Options) ([]Chunk, Report) {
+	var rep Report
 	if opt.MaxTokens <= 0 {
 		opt = DefaultOptions()
 	}
@@ -78,7 +96,7 @@ func Split(markdown string, opt Options) []Chunk {
 
 	sections := splitSections(markdown)
 	if opt.DropFrontMatter {
-		sections = dropFrontMatter(sections, len(markdown))
+		sections = dropFrontMatter(sections, len(markdown), &rep)
 	}
 	var out []Chunk
 	for i, sec := range sections {
@@ -87,7 +105,9 @@ func Split(markdown string, opt Options) []Chunk {
 		}
 		raw := sec.body.String()
 		if opt.DropMetadata && i < 2 && !bodyHeadingRe.MatchString(strings.Trim(sec.name, "*_ ")) {
-			raw = stripMetadataParagraphs(raw)
+			var n int
+			raw, n = stripMetadataParagraphs(raw)
+			rep.MetadataParagraphs += n
 		}
 		body := clean(raw)
 		if body == "" {
@@ -99,6 +119,7 @@ func Split(markdown string, opt Options) []Chunk {
 				continue
 			}
 			if opt.DropMetadata && IsMetadata(text) {
+				rep.MetadataChunks++
 				continue
 			}
 			out = append(out, Chunk{
@@ -110,7 +131,7 @@ func Split(markdown string, opt Options) []Chunk {
 			})
 		}
 	}
-	return out
+	return out, rep
 }
 
 // EstimateTokens approximates token count (~4 chars/token).
@@ -141,20 +162,37 @@ func metaClean(s string) string {
 // stripMetadataParagraphs drops author/affiliation/contact paragraphs from
 // front-of-paper text that wasn't split off by headings (e.g. PRL-style
 // papers whose first section holds authors, affiliations and abstract).
-func stripMetadataParagraphs(body string) string {
+func stripMetadataParagraphs(body string) (string, int) {
 	paras := strings.Split(body, "\n\n")
 	kept := paras[:0]
+	dropped := 0
 	for _, p := range paras {
-		if strings.TrimSpace(p) == "" || IsMetadata(p) {
+		if strings.TrimSpace(p) == "" {
+			continue
+		}
+		if IsMetadata(p) {
+			dropped++
 			continue
 		}
 		kept = append(kept, p)
 	}
-	return strings.Join(kept, "\n\n")
+	return strings.Join(kept, "\n\n"), dropped
 }
 
-// dropFrontMatter removes sections before the first body heading.
-func dropFrontMatter(sections []*section, docLen int) []*section {
+// Front-matter limits. A title, author list, affiliations and abstract are
+// bounded in size and contain at most a couple of prose paragraphs (the
+// abstract, sometimes split in two). Real content before a late heading has
+// more prose than that.
+const (
+	frontMatterMaxChars = 6000
+	frontMatterMaxProse = 2
+)
+
+// dropFrontMatter removes sections before the first body heading when the
+// region is front-matter shaped: under a quarter of the document, or at most
+// frontMatterMaxChars with at most frontMatterMaxProse prose paragraphs.
+// Otherwise it is kept (and reported) rather than risking real content.
+func dropFrontMatter(sections []*section, docLen int, rep *Report) []*section {
 	for i, sec := range sections {
 		name := strings.TrimSpace(strings.Trim(sec.name, "*_ "))
 		if !bodyHeadingRe.MatchString(name) {
@@ -163,14 +201,24 @@ func dropFrontMatter(sections []*section, docLen int) []*section {
 		if i == 0 {
 			return sections
 		}
-		front := 0
+		front, prose := 0, 0
 		for _, s := range sections[:i] {
 			front += len(s.name) + s.body.Len()
+			for _, p := range strings.Split(s.body.String(), "\n\n") {
+				if len(strings.Fields(p)) >= 20 && !IsMetadata(p) {
+					prose++
+				}
+			}
 		}
-		if docLen > 0 && float64(front) > 0.25*float64(docLen) {
-			return sections // too much would go; headings are probably odd
+		rep.FrontMatterChars = front
+		small := docLen > 0 && float64(front) <= 0.25*float64(docLen)
+		shaped := front <= frontMatterMaxChars && prose <= frontMatterMaxProse
+		if small || shaped {
+			rep.FrontMatterDropped = true
+			return sections[i:]
 		}
-		return sections[i:]
+		rep.FrontMatterNote = fmt.Sprintf("kept %d chars before %q: %d prose paragraphs, too much to be front matter", front, name, prose)
+		return sections
 	}
 	return sections
 }
