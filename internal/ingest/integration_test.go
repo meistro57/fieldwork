@@ -157,3 +157,34 @@ func TestIntegrationQdrantRoundTrip(t *testing.T) {
 	}
 	t.Logf("first ingest %+v, re-ingest %+v, top hit section=%v", res, res2, out.Result.Points[0].Payload["section"])
 }
+
+func TestIntegrationExistingIDsAndEmptyKeep(t *testing.T) {
+	url := os.Getenv("QDRANT_IT_URL")
+	if url == "" {
+		t.Skip("set QDRANT_IT_URL to run")
+	}
+	ctx := context.Background()
+	coll := "fieldwork_it_ids"
+	qc := qdrant.New(url, "", coll)
+	t.Cleanup(func() {
+		req, _ := http.NewRequest(http.MethodDelete, strings.TrimRight(url, "/")+"/collections/"+coll, nil)
+		http.DefaultClient.Do(req)
+	})
+	if _, err := qc.EnsureCollection(ctx, 4); err != nil {
+		t.Fatal(err)
+	}
+	a, b := qdrant.PointID("p", "1"), qdrant.PointID("p", "2")
+	if err := qc.Upsert(ctx, []qdrant.Point{{ID: a, Vector: map[string][]float32{"text": {1, 0, 0, 0}}, Payload: map[string]any{"arxiv_id": "p"}}}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := qc.ExistingIDs(ctx, []string{a, b})
+	if err != nil || !got[a] || got[b] {
+		t.Fatalf("ExistingIDs = %v, %v", got, err)
+	}
+	if err := qc.DeletePaperExcept(ctx, "p", nil); err == nil {
+		t.Fatal("empty keep accepted")
+	}
+	if n, _ := qc.Count(ctx, "p"); n != 1 {
+		t.Fatalf("point lost: count %d", n)
+	}
+}

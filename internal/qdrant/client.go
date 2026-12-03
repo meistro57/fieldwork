@@ -142,12 +142,18 @@ func (c *Client) DeletePaper(ctx context.Context, arxivID string) error {
 // DeletePaperExcept removes a paper's points whose IDs are not in keep. Run
 // after a fully successful Upsert to drop stale points (e.g. chunks that no
 // longer exist after re-chunking) without ever leaving the paper empty.
+// An empty keep is refused: it would delete every point for the paper,
+// which is exactly what this function exists to avoid. Use DeletePaper for
+// that on purpose.
 func (c *Client) DeletePaperExcept(ctx context.Context, arxivID string, keep []string) error {
-	filter := map[string]any{"must": []any{
-		map[string]any{"key": "arxiv_id", "match": map[string]any{"value": arxivID}},
-	}}
-	if len(keep) > 0 {
-		filter["must_not"] = []any{map[string]any{"has_id": keep}}
+	if len(keep) == 0 {
+		return fmt.Errorf("DeletePaperExcept: refusing to delete every point for %s (keep is empty)", arxivID)
+	}
+	filter := map[string]any{
+		"must": []any{
+			map[string]any{"key": "arxiv_id", "match": map[string]any{"value": arxivID}},
+		},
+		"must_not": []any{map[string]any{"has_id": keep}},
 	}
 	_, err := c.call(ctx, http.MethodPost, "/collections/"+c.Collection+"/points/delete?wait=true",
 		map[string]any{"filter": filter}, nil)
@@ -168,6 +174,27 @@ func (c *Client) Upsert(ctx context.Context, points []Point) error {
 		}
 	}
 	return nil
+}
+
+// ExistingIDs returns which of ids are present in the collection.
+func (c *Client) ExistingIDs(ctx context.Context, ids []string) (map[string]bool, error) {
+	found := make(map[string]bool, len(ids))
+	for start := 0; start < len(ids); start += 256 {
+		end := min(start+256, len(ids))
+		var out struct {
+			Result []struct {
+				ID string `json:"id"`
+			} `json:"result"`
+		}
+		if _, err := c.call(ctx, http.MethodPost, "/collections/"+c.Collection+"/points",
+			map[string]any{"ids": ids[start:end], "with_payload": false, "with_vector": false}, &out); err != nil {
+			return nil, err
+		}
+		for _, r := range out.Result {
+			found[r.ID] = true
+		}
+	}
+	return found, nil
 }
 
 // Count returns the exact number of points, optionally for one paper.

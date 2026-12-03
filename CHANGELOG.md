@@ -29,6 +29,8 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
+- Post-write count mismatch now self-heals once without re-embedding: missing points are re-upserted (found via `ExistingIDs`), extra points re-pruned; only a mismatch that survives the repair pass fails (#11).
+- `qdrant.DeletePaperExcept` refuses an empty keep list instead of deleting every point for the paper (#11).
 - Re-ingest no longer deletes a paper's points before writing the new ones: upsert all, then prune points not in the new set, then confirm the count. A mid-upsert failure leaves existing points intact (#8).
 - `verify` chart section: own-vs-foreign margin on matching pair types, explicit column definitions, margin-based verdict (#9).
 - `verify` retrieval section relabelled as self-match sanity; adds score gap to the next paper, a nonsense-query negative control, and a cross-paper probe (#10).

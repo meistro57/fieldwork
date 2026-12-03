@@ -50,6 +50,12 @@ type fakeStore struct {
 	pruned    []string
 	failAfter int // >0: Upsert writes this many points then errors
 	writes    int
+	// dropOnce: the next Upsert reports success but silently skips this
+	// many points (models a write the store acknowledged but lost).
+	dropOnce int
+	// pruneNoopOnce: the next DeletePaperExcept succeeds but deletes nothing.
+	pruneNoopOnce bool
+	upserts       int
 }
 
 func (f *fakeStore) init() {
@@ -60,7 +66,12 @@ func (f *fakeStore) init() {
 
 func (f *fakeStore) Upsert(_ context.Context, pts []qdrant.Point) error {
 	f.init()
+	f.upserts++
 	for _, p := range pts {
+		if f.dropOnce > 0 {
+			f.dropOnce--
+			continue
+		}
 		if f.failAfter > 0 && f.writes >= f.failAfter {
 			return errors.New("upsert points 64-127: 503 Service Unavailable")
 		}
@@ -73,6 +84,14 @@ func (f *fakeStore) Upsert(_ context.Context, pts []qdrant.Point) error {
 
 func (f *fakeStore) DeletePaperExcept(_ context.Context, id string, keep []string) error {
 	f.init()
+	if len(keep) == 0 {
+		return errors.New("refusing empty keep")
+	}
+	f.pruned = append(f.pruned, id)
+	if f.pruneNoopOnce {
+		f.pruneNoopOnce = false
+		return nil
+	}
 	k := map[string]bool{}
 	for _, x := range keep {
 		k[x] = true
@@ -82,8 +101,17 @@ func (f *fakeStore) DeletePaperExcept(_ context.Context, id string, keep []strin
 			delete(f.byID, pid)
 		}
 	}
-	f.pruned = append(f.pruned, id)
 	return nil
+}
+
+func (f *fakeStore) ExistingIDs(_ context.Context, ids []string) (map[string]bool, error) {
+	out := map[string]bool{}
+	for _, id := range ids {
+		if _, ok := f.byID[id]; ok {
+			out[id] = true
+		}
+	}
+	return out, nil
 }
 
 func (f *fakeStore) Count(_ context.Context, id string) (int, error) {
@@ -201,6 +229,68 @@ func TestPartialUpsertKeepsExistingPoints(t *testing.T) {
 	if n, _ := st.Count(context.Background(), d.ID); n != res.Total() {
 		t.Fatalf("after recovery %d points, want %d", n, res.Total())
 	}
+}
+
+// Issue #11A: a count mismatch after writing is repaired without re-embedding.
+func TestReconcileRepairsLostWrites(t *testing.T) {
+	st := &fakeStore{dropOnce: 3}
+	emb := &fakeEmb{}
+	in := &Ingester{Embedder: emb, Store: st,
+		Opts: Options{Chunk: chunker.Options{MaxTokens: 64, OverlapTokens: 8, MinTokens: 4}, MaxCharts: 10, MinChartB64: 1000}}
+	d := multiChunkDoc()
+	res, err := in.Paper(context.Background(), arxiv.Paper{Title: "P", Abstract: "x"}, d)
+	if err != nil {
+		t.Fatalf("lost writes not repaired: %v", err)
+	}
+	if n, _ := st.Count(context.Background(), d.ID); n != res.Total() {
+		t.Fatalf("after repair %d points, want %d", n, res.Total())
+	}
+	if st.upserts != 2 {
+		t.Fatalf("want 1 write + 1 repair upsert, got %d", st.upserts)
+	}
+	embedded := len(emb.texts)
+	if embedded == 0 || embedded > res.TextPoints+res.AbstractPoints {
+		t.Fatalf("repair re-embedded (texts embedded %d)", embedded)
+	}
+}
+
+func TestReconcileRepairsStalePoints(t *testing.T) {
+	st := &fakeStore{}
+	in := &Ingester{Embedder: &fakeEmb{}, Store: st,
+		Opts: Options{Chunk: chunker.Options{MaxTokens: 64, OverlapTokens: 8, MinTokens: 4}, MaxCharts: 10, MinChartB64: 1000}}
+	d := multiChunkDoc()
+	meta := arxiv.Paper{Title: "P", Abstract: "x"}
+	if _, err := in.Paper(context.Background(), meta, d); err != nil {
+		t.Fatal(err)
+	}
+	// re-chunk larger (fewer points) while the first prune silently fails
+	in.Opts.Chunk.MaxTokens = 256
+	st.pruneNoopOnce = true
+	res, err := in.Paper(context.Background(), meta, d)
+	if err != nil {
+		t.Fatalf("stale points not repaired: %v", err)
+	}
+	if n, _ := st.Count(context.Background(), d.ID); n != res.Total() {
+		t.Fatalf("after repair %d points, want %d", n, res.Total())
+	}
+}
+
+func TestReconcileGivesUpAfterOnePass(t *testing.T) {
+	st := &fakeStore{dropOnce: 1}
+	in := &Ingester{Embedder: &fakeEmb{}, Store: &stuckStore{st}, Opts: Options{Chunk: chunker.DefaultOptions()}}
+	_, err := in.Paper(context.Background(), arxiv.Paper{Abstract: "x"}, doc())
+	if err == nil || !strings.Contains(err.Error(), "one repair pass") {
+		t.Fatalf("want persistent mismatch error, got %v", err)
+	}
+}
+
+// stuckStore never stores anything beyond the first point it sees.
+type stuckStore struct{ *fakeStore }
+
+func (s *stuckStore) Upsert(ctx context.Context, pts []qdrant.Point) error {
+	s.fakeStore.init()
+	s.fakeStore.upserts++
+	return nil
 }
 
 func TestAbstractFromMarkdown(t *testing.T) {

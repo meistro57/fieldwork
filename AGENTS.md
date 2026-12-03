@@ -154,7 +154,7 @@ Gotcha: `fieldwork status` exits non-zero if any service is unhealthy.
 - No task_type for Gemini Embedding 2: use `embedder.FormatDocument(title, text)` for stored content and `embedder.FormatQuery(q)` at query time. Mixing formats degrades retrieval.
 - Charts: one multimodal input `{content:[{type:text}, {type:image_url, image_url:{url:"data:image/png;base64,..."}}]}` → one joint vector.
 - Qdrant collection has named vectors `text`, `abstract`, `chart`; each point fills exactly one. Query with `using: "text"` etc.
-- Point IDs = UUIDv5-style hash of (arxiv_id, type, index). Ingest order: embed all → Upsert all → DeletePaperExcept(new IDs) → Count check. Never delete before a full successful upsert.
+- Point IDs = UUIDv5-style hash of (arxiv_id, type, index). Ingest order: embed all → Upsert all → DeletePaperExcept(new IDs) → Count check, with one repair pass on mismatch (re-upsert missing via ExistingIDs, re-prune). Never delete before a full successful upsert. `DeletePaperExcept` refuses an empty keep list; use `DeletePaper` to clear a paper deliberately.
 - Chunk validation (`ingest.ValidateChunks`) runs before embedding: contiguous 0..n-1, ≥15% coverage for docs >2000 chars; failure → status `failed`, meta `chunk_error`.
 - Embed phase backfills missing abstracts via arXiv API `id_list` (`arxiv.Client.FetchByIDs`) before embedding.
 - Changing `EMBEDDING_DIMENSIONS` after the collection exists fails fast; use a new `QDRANT_COLLECTION` or delete the old one.

@@ -35,6 +35,7 @@ type VectorStore interface {
 	Upsert(ctx context.Context, points []qdrant.Point) error
 	DeletePaperExcept(ctx context.Context, arxivID string, keep []string) error
 	Count(ctx context.Context, arxivID string) (int, error)
+	ExistingIDs(ctx context.Context, ids []string) (map[string]bool, error)
 }
 
 // Options tune what gets embedded.
@@ -193,15 +194,56 @@ func (in *Ingester) Paper(ctx context.Context, meta arxiv.Paper, doc *parsed.Doc
 	if err := in.Store.DeletePaperExcept(ctx, id, keep); err != nil {
 		return res, fmt.Errorf("remove stale points (new points are written): %w", err)
 	}
-	n, err := in.Store.Count(ctx, id)
-	if err != nil {
-		return res, fmt.Errorf("count after write: %w", err)
-	}
-	if n != len(points) {
-		return res, fmt.Errorf("paper has %d points after write, expected %d", n, len(points))
+	if err := in.reconcile(ctx, id, points, keep); err != nil {
+		return res, err
 	}
 	res.Duration = time.Since(started)
 	return res, nil
+}
+
+// reconcile confirms the paper holds exactly the new point set and, if not,
+// repairs it once without re-embedding: missing points are re-upserted, and
+// extra points are pruned again. Only a mismatch that survives one repair
+// pass is an error.
+func (in *Ingester) reconcile(ctx context.Context, id string, points []qdrant.Point, keep []string) error {
+	n, err := in.Store.Count(ctx, id)
+	if err != nil {
+		return fmt.Errorf("count after write: %w", err)
+	}
+	if n == len(points) {
+		return nil
+	}
+
+	if n < len(points) {
+		present, err := in.Store.ExistingIDs(ctx, keep)
+		if err != nil {
+			return fmt.Errorf("paper has %d of %d points; listing missing: %w", n, len(points), err)
+		}
+		var missing []qdrant.Point
+		for _, p := range points {
+			if !present[p.ID] {
+				missing = append(missing, p)
+			}
+		}
+		if len(missing) > 0 {
+			if err := in.Store.Upsert(ctx, missing); err != nil {
+				return fmt.Errorf("re-upsert %d missing points: %w", len(missing), err)
+			}
+		}
+	}
+	// Covers n > len(points), and any stale point a concurrent writer added.
+	if err := in.Store.DeletePaperExcept(ctx, id, keep); err != nil {
+		return fmt.Errorf("re-prune: %w", err)
+	}
+
+	n2, err := in.Store.Count(ctx, id)
+	if err != nil {
+		return fmt.Errorf("count after repair: %w", err)
+	}
+	if n2 != len(points) {
+		return fmt.Errorf("paper has %d points after write and one repair pass, expected %d (was %d)", n2, len(points), n)
+	}
+	return nil
 }
 
 func basePayload(id, title string, meta arxiv.Paper) map[string]any {

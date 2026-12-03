@@ -131,6 +131,22 @@ func TestUpsertBatchesDeleteCount(t *testing.T) {
 	}
 }
 
+// Issue #11B: an empty keep list must never mean "delete everything".
+func TestDeletePaperExceptRefusesEmptyKeep(t *testing.T) {
+	f := &fake{exists: true, dims: 4}
+	srv := httptest.NewServer(f.handler(t))
+	defer srv.Close()
+	c := New(srv.URL, "", "fw")
+	for _, keep := range [][]string{nil, {}} {
+		if err := c.DeletePaperExcept(context.Background(), "x", keep); err == nil {
+			t.Fatalf("empty keep %v accepted", keep)
+		}
+	}
+	if f.deletes != 0 {
+		t.Fatalf("delete request sent for empty keep (%d)", f.deletes)
+	}
+}
+
 func TestPointIDStableUUID(t *testing.T) {
 	a := PointID("2401.1v1", "text", "3")
 	if a != PointID("2401.1v1", "text", "3") || a == PointID("2401.1v1", "text", "4") {
