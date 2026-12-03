@@ -54,8 +54,9 @@ func newVerifyCommand(cfg *config.Config) *cobra.Command {
 			}
 			papers := groupPapers(points)
 
-			fmt.Fprintf(out, "FIELDWORK verify  (collection %s, model %s)\n\n", cfg.QdrantCollection, cfg.EmbeddingModel)
+			fmt.Fprintf(out, "FIELDWORK verify  (%s collection %s, model %s)\n\n", cfg.QdrantURL, cfg.QdrantCollection, cfg.EmbeddingModel)
 			reportInventory(out, papers)
+			reportAudit(out, points)
 
 			if err := reportRetrieval(ctx, out, qc, emb, papers); err != nil {
 				return err
@@ -142,6 +143,58 @@ func reportInventory(out io.Writer, papers []*paperPoints) {
 		fmt.Fprintln(out, "   (fix: dig --phase embed --force; missing abstracts are now backfilled from the arXiv API)")
 	} else {
 		fmt.Fprintln(out, "   every paper has an abstract point")
+	}
+	fmt.Fprintln(out)
+}
+
+// Payload audit over live points (read through the API, not snapshot bytes):
+// exact chunk fields per point type, submitted_at present, and chunk indices
+// 0..n-1 contiguous per paper.
+func reportAudit(out io.Writer, points []qdrant.Hit) {
+	var problems []string
+	chunkFields := []string{"chunk_index", "chunk_text", "token_count", "section"}
+	idx := map[string][]int{}
+	for _, h := range points {
+		typ := str(h.Payload["point_type"])
+		id := str(h.Payload["arxiv_id"])
+		if str(h.Payload["submitted_at"]) == "" {
+			problems = append(problems, fmt.Sprintf("%s %s point %s: no submitted_at", id, typ, h.ID))
+		}
+		for _, f := range chunkFields {
+			_, has := h.Payload[f]
+			if typ == "text_chunk" && !has {
+				problems = append(problems, fmt.Sprintf("%s text_chunk %s: missing %s", id, h.ID, f))
+			}
+			if typ != "text_chunk" && has {
+				problems = append(problems, fmt.Sprintf("%s %s %s: has stray %s", id, typ, h.ID, f))
+			}
+		}
+		if typ == "text_chunk" {
+			idx[id] = append(idx[id], num(h.Payload["chunk_index"]))
+		}
+	}
+	for id, xs := range idx {
+		sort.Ints(xs)
+		for i, v := range xs {
+			if v != i {
+				problems = append(problems, fmt.Sprintf("%s chunk indices not 0..%d contiguous (min %d, max %d, n %d)", id, len(xs)-1, xs[0], xs[len(xs)-1], len(xs)))
+				break
+			}
+		}
+	}
+	fmt.Fprintln(out, "   payload audit (via API): per-type fields, submitted_at, chunk indices 0..n-1 per paper")
+	if len(problems) == 0 {
+		fmt.Fprintf(out, "   payload audit: OK across %d points\n\n", len(points))
+		return
+	}
+	sort.Strings(problems)
+	fmt.Fprintf(out, "   payload audit: %d problem(s)\n", len(problems))
+	for i, p := range problems {
+		if i == 20 {
+			fmt.Fprintf(out, "     ... %d more\n", len(problems)-20)
+			break
+		}
+		fmt.Fprintf(out, "     %s\n", p)
 	}
 	fmt.Fprintln(out)
 }

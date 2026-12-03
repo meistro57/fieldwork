@@ -144,12 +144,18 @@ Gotcha: `fieldwork status` exits non-zero if any service is unhealthy.
 - Compose publishes Marker on host port 8010 by default because 8000 is commonly taken.
 - If Marker runs in a container with a different mount path, set `MARKER_PDF_ROOT` so parse requests use container-visible PDF paths.
 
+## Auditing the Collection
+- Audit payloads through the Qdrant API (`fieldwork verify`, or `scroll`/`count` with filters), never by parsing snapshot `.tar` segment bytes: Qdrant's on-disk payload storage is its own binary format and can contain superseded point versions, so raw field counts are meaningless.
+- Live checks that should always return 0: text_chunk with empty `chunk_index`/`chunk_text`/`token_count`; non-text_chunk points with `chunk_index`; any point with empty `submitted_at`.
+- This host may run more than one Qdrant (e.g. 6333 and 16333). Confirm `QDRANT_URL` before concluding data is missing.
+
 ## Ingestion Details
 - Embedding model `google/gemini-embedding-2` via OpenRouter `POST {OPENROUTER_BASE_URL}/embeddings`.
 - No task_type for Gemini Embedding 2: use `embedder.FormatDocument(title, text)` for stored content and `embedder.FormatQuery(q)` at query time. Mixing formats degrades retrieval.
 - Charts: one multimodal input `{content:[{type:text}, {type:image_url, image_url:{url:"data:image/png;base64,..."}}]}` → one joint vector.
 - Qdrant collection has named vectors `text`, `abstract`, `chart`; each point fills exactly one. Query with `using: "text"` etc.
 - Point IDs = UUIDv5-style hash of (arxiv_id, type, index). Ingest embeds first, then DeletePaper + Upsert.
+- Chunk validation (`ingest.ValidateChunks`) runs before embedding: contiguous 0..n-1, ≥15% coverage for docs >2000 chars; failure → status `failed`, meta `chunk_error`.
 - Embed phase backfills missing abstracts via arXiv API `id_list` (`arxiv.Client.FetchByIDs`) before embedding.
 - Changing `EMBEDDING_DIMENSIONS` after the collection exists fails fast; use a new `QDRANT_COLLECTION` or delete the old one.
 

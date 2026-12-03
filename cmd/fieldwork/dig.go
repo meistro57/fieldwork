@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -226,6 +227,8 @@ func runEmbed(ctx context.Context, out io.Writer, cfg *config.Config, s *store.R
 	if created {
 		fmt.Fprintf(out, "embed: created Qdrant collection %q (text/abstract/chart, %d dims, cosine)\n", cfg.QdrantCollection, cfg.EmbeddingDimensions)
 	}
+	before, _ := qc.Count(ctx, "")
+	fmt.Fprintf(out, "embed: writing to %s collection %q (%d points before this run)\n", cfg.QdrantURL, cfg.QdrantCollection, before)
 
 	emb := embedder.New(cfg.OpenRouterBaseURL, cfg.OpenRouterAPIKey, cfg.EmbeddingModel, cfg.EmbeddingDimensions, cfg.EmbedBatchSize)
 	chunkOpts := chunker.DefaultOptions()
@@ -282,6 +285,8 @@ feed:
 	wg.Wait()
 
 	reqs, tokens, cost := emb.Usage.Snapshot()
+	after, _ := qc.Count(context.Background(), "")
+	fmt.Fprintf(out, "embed: %s collection %q now holds %d points\n", cfg.QdrantURL, cfg.QdrantCollection, after)
 	stats["embedded"], stats["done"] = done, done
 	addInt(stats, "failed", failed)
 	fmt.Fprintf(out, "embed complete: done=%d failed=%d points=%d  |  %d requests, %d tokens, $%.4f  (%s)\n",
@@ -314,6 +319,12 @@ func embedOne(ctx context.Context, cfg *config.Config, s *store.RedisStore, ing 
 
 	res, err := ing.Paper(ctx, meta, doc)
 	if err != nil {
+		var ce *ingest.ChunkError
+		if errors.As(err, &ce) {
+			// deterministic: retrying won't help, so fail like a bad parse
+			setFailed(ctx, s, id, "chunk_error", ce.Reason)
+			return "", 0, err
+		}
 		return fail(err)
 	}
 
@@ -324,6 +335,7 @@ func embedOne(ctx context.Context, cfg *config.Config, s *store.RedisStore, ing 
 		"points_abstract": res.AbstractPoints,
 		"points_chart":    res.ChartPoints,
 		"embed_error":     "",
+		"chunk_error":     "",
 	})
 	if err := s.SetStatus(ctx, id, "done"); err != nil {
 		return fail(fmt.Errorf("set status: %w", err))

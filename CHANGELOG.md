@@ -6,6 +6,9 @@ All notable changes to this project are documented in this file.
 
 ### Added (ingestion)
 
+- Chunk validation gate before embedding (contiguous 0..n-1 indices, minimum coverage); failures set status `failed` with `chunk_error` (#6).
+- Regression tests: exact payload field set per point type, single named vector per point, contiguous chunk indices, `submitted_at` round trip through a live Qdrant (#3, #4, #5, #7).
+- `verify` payload audit over live points via the API; `status`/`dig`/`verify` print the Qdrant URL and point counts; README documents `QDRANT_URL` when Qdrant isn't on 6333 (#2).
 - `fieldwork verify` / `make verify`: inventory, paper-level retrieval ranks for title→abstract, title→text, abstract→text, title→chart, and a chart-image test (stored vs text-only / image-only / joint re-embeddings, plus image-only search) with a verdict; optional `--query`.
 - Embed phase backfills missing abstracts from the arXiv API (`arxiv.Client.FetchByIDs`, batched `id_list`); fixes papers harvested before abstracts were stored getting no abstract point.
 - Qdrant client: `Search` (named-vector query), `ScrollAll`, `Vectors`.

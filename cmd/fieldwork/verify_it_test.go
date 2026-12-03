@@ -13,6 +13,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"fieldwork/config"
 	"fieldwork/internal/arxiv"
@@ -135,7 +136,7 @@ func runVerifyIT(t *testing.T, coll string) string {
 			t.Fatal(err)
 		}
 		doc, _ := parsed.Load(dir, id)
-		if _, err := in.Paper(ctx, arxiv.Paper{Title: tp[0], Abstract: tp[1]}, doc); err != nil {
+		if _, err := in.Paper(ctx, arxiv.Paper{Title: tp[0], Abstract: tp[1], SubmittedAt: time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)}, doc); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -153,7 +154,7 @@ func runVerifyIT(t *testing.T, coll string) string {
 		t.Fatalf("verify failed: %v\n%s", err, out.String())
 	}
 	got := out.String()
-	for _, want := range []string{"papers 3", "abstract 3", "title    -> abstract", "[chart]"} {
+	for _, want := range []string{"papers 3", "abstract 3", "payload audit: OK", "title    -> abstract", "[chart]"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("output missing %q:\n%s", want, got)
 		}

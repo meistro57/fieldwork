@@ -13,8 +13,10 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"fieldwork/internal/arxiv"
 	"fieldwork/internal/chunker"
@@ -84,7 +86,7 @@ func TestIntegrationQdrantRoundTrip(t *testing.T) {
 	in := &Ingester{Embedder: hashEmb{dims}, Store: qc, Model: "fake",
 		Opts: Options{Chunk: chunker.Options{MaxTokens: 256, OverlapTokens: 32, MinTokens: 4}, MaxCharts: 10, MinChartB64: 1000}}
 
-	meta := arxiv.Paper{Title: "IT Paper", Categories: []string{"quant-ph"}}
+	meta := arxiv.Paper{Title: "IT Paper", Categories: []string{"quant-ph"}, SubmittedAt: time.Date(2026, 12, 2, 18, 0, 0, 0, time.UTC)}
 	res, err := in.Paper(ctx, meta, doc)
 	if err != nil {
 		t.Fatalf("ingest: %v", err)
@@ -103,6 +105,35 @@ func TestIntegrationQdrantRoundTrip(t *testing.T) {
 	n2, _ := qc.Count(ctx, doc.ID)
 	if n2 != res2.Total() || res2.TextPoints >= res.TextPoints {
 		t.Fatalf("re-ingest left stale points: count=%d want=%d (text %d -> %d)", n2, res2.Total(), res.TextPoints, res2.TextPoints)
+	}
+
+	// Read every point back from Qdrant: schema per type, submitted_at round
+	// trip, and contiguous chunk indices (issues #3, #4, #5, #7).
+	back, err := qc.ScrollAll(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var idx []int
+	for _, h := range back {
+		typ := h.Payload["point_type"].(string)
+		if h.Payload["submitted_at"] != "2026-12-02T18:00:00Z" {
+			t.Fatalf("%s submitted_at round trip: %v", typ, h.Payload["submitted_at"])
+		}
+		_, hasIdx := h.Payload["chunk_index"]
+		_, hasText := h.Payload["chunk_text"]
+		_, hasTok := h.Payload["token_count"]
+		if (typ == "text_chunk") != (hasIdx && hasText && hasTok) || (typ != "text_chunk" && (hasIdx || hasText || hasTok)) {
+			t.Fatalf("%s point has chunk fields idx=%v text=%v tok=%v", typ, hasIdx, hasText, hasTok)
+		}
+		if typ == "text_chunk" {
+			idx = append(idx, int(h.Payload["chunk_index"].(float64)))
+		}
+	}
+	sort.Ints(idx)
+	for i, v := range idx {
+		if v != i {
+			t.Fatalf("chunk indices read back from Qdrant not 0..n-1: %v", idx)
+		}
 	}
 
 	// A named-vector search on "text" returns text chunks with payload.

@@ -25,7 +25,11 @@ See `ROADMAP.md` for milestone tracker and acceptance criteria.
 make env           # creates .env (or updates it, keeping your values); then set OPENROUTER_API_KEY
 make build
 
-# Already running Qdrant (6333) and Redis (6379)? Start only Marker:
+# Already running Qdrant and Redis? Start only Marker.
+# QDRANT_URL / REDIS_URL in .env default to localhost:6333 / :6379. If your
+# populated Qdrant listens elsewhere (e.g. 16333), set QDRANT_URL first:
+# fieldwork writes to whatever QDRANT_URL points at, and `status`, `dig` and
+# `verify` all print that endpoint and its point count.
 make service
 # Need everything? Marker + Qdrant + Redis:
 make service-infra
@@ -125,12 +129,18 @@ plus keyword indexes on `arxiv_id`, `point_type`, `categories` and a datetime in
   failed embed never wipes existing data and a re-ingest never leaves stale chunks.
 - Images under ~1.5 KB (logos, glyphs) are skipped; at most `MAX_CHARTS_PER_PAPER` per paper.
 - Embed failures leave status `parsed` (retried next run) with the reason in meta `embed_error`.
+- Chunk validation runs before anything is written: indices must be 0..n-1 contiguous, and a
+  document over 2,000 chars must produce chunks covering at least 15% of it. A paper that fails
+  is set to `failed` with meta `chunk_error` (retrying would give the same result).
+- Before writing, embed prints the Qdrant URL, collection, and point count; after, the new count.
 - The run ends with request count, tokens and OpenRouter cost.
 
 ## Verifying the Collection
 `fieldwork verify` checks that ingestion actually works, using the live collection:
 
-1. **Inventory**: points per type, and which papers lack an abstract point.
+1. **Inventory and payload audit**: points per type, papers lacking an abstract point, and an
+   audit of every point read back through the API: exact chunk fields per point type,
+   `submitted_at` present, chunk indices 0..n-1 contiguous per paper.
 2. **Retrieval**: each paper's title and abstract are embedded as queries and searched
    against each named vector (`title -> abstract`, `title -> text`, `abstract -> text`,
    `title -> chart`). Reports paper-level top-1 / top-3 / MRR against chance.

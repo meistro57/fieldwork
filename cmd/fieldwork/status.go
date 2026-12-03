@@ -141,11 +141,11 @@ func healthQdrant(cfg *config.Config) healthResult {
 	qc := qdrant.New(cfg.QdrantURL, cfg.QdrantAPIKey, cfg.QdrantCollection)
 	n, err := qc.Count(ctx, "")
 	if err == nil {
-		return healthResult{Name: "qdrant", Status: "healthy", Details: fmt.Sprintf("collection %q: %d points", cfg.QdrantCollection, n)}
+		return healthResult{Name: "qdrant", Status: "healthy", Details: fmt.Sprintf("%s collection %q: %d points", cfg.QdrantURL, cfg.QdrantCollection, n)}
 	}
 	r := healthHTTP("qdrant", strings.TrimRight(cfg.QdrantURL, "/")+"/collections", 10*time.Second)
 	if r.Status == "healthy" {
-		r.Details = fmt.Sprintf("up; collection %q not created yet (first embed creates it)", cfg.QdrantCollection)
+		r.Details = fmt.Sprintf("%s up; collection %q not found here (first embed creates it; if you expected data, check QDRANT_URL)", cfg.QdrantURL, cfg.QdrantCollection)
 	}
 	return r
 }

@@ -82,6 +82,9 @@ func (in *Ingester) Paper(ctx context.Context, meta arxiv.Paper, doc *parsed.Doc
 
 	// ---- text chunks
 	chunks := chunker.Split(md, in.Opts.Chunk)
+	if err := ValidateChunks(chunks, md); err != nil {
+		return res, err
+	}
 	if len(chunks) > 0 {
 		inputs := make([]string, len(chunks))
 		for i, c := range chunks {
@@ -196,6 +199,41 @@ func basePayload(id, title string, meta arxiv.Paper) map[string]any {
 		p["submitted_at"] = meta.SubmittedAt.UTC().Format(time.RFC3339)
 	}
 	return p
+}
+
+// ChunkError marks a paper whose chunks fail validation. Retrying won't
+// help, so callers should mark the paper failed rather than retry.
+type ChunkError struct{ Reason string }
+
+func (e *ChunkError) Error() string { return "chunk validation: " + e.Reason }
+
+// ValidateChunks guards against output that is non-empty but unusable:
+// chunk indices must run 0..n-1 with no gaps, and a substantial document
+// must produce chunks that cover a sane share of it.
+func ValidateChunks(chunks []chunker.Chunk, markdown string) error {
+	body := len(strings.TrimSpace(markdown))
+	if len(chunks) == 0 {
+		if body > 2000 {
+			return &ChunkError{fmt.Sprintf("no chunks from %d chars of markdown", body)}
+		}
+		return nil
+	}
+	covered := 0
+	for i, c := range chunks {
+		if c.Index != i {
+			return &ChunkError{fmt.Sprintf("chunk %d has index %d (indices must be 0..%d contiguous)", i, c.Index, len(chunks)-1)}
+		}
+		if strings.TrimSpace(c.Text) == "" {
+			return &ChunkError{fmt.Sprintf("chunk %d is empty", i)}
+		}
+		covered += len(c.Text)
+	}
+	// Overlap inflates coverage and skipped reference lists deflate it, so
+	// only a very low ratio is treated as broken.
+	if body > 2000 && float64(covered) < 0.15*float64(body) {
+		return &ChunkError{fmt.Sprintf("chunks cover %d of %d markdown chars (<15%%)", covered, body)}
+	}
+	return nil
 }
 
 // ChartText is the text half of a chart's joint embedding: caption plus the
