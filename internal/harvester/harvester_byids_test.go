@@ -159,3 +159,18 @@ func TestCanonicalID(t *testing.T) {
 		}
 	}
 }
+
+// N1: two spellings of the same paper differing only by version suffix must
+// dedup to one request, not double-count as a failure.
+func TestNormalizeIDsDedupsVersionVariants(t *testing.T) {
+	got := normalizeIDs([]string{"2401.12345", "2401.12345v3", "hep-th/0002034", "HEP-TH/0002034v2"})
+	want := []string{"2401.12345", "hep-th/0002034"}
+	if len(got) != len(want) {
+		t.Fatalf("normalizeIDs = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("normalizeIDs = %v, want %v", got, want)
+		}
+	}
+}

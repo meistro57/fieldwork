@@ -224,16 +224,22 @@ func (h *Harvester) harvestPapers(ctx context.Context, kind string, papers []arx
 }
 
 // normalizeIDs trims whitespace, drops empties, and deduplicates (first
-// occurrence wins, order preserved).
+// occurrence wins, order preserved). Dedup is on the canonical (version-
+// stripped, lowercase) form so that "2401.12345" and "2401.12345v3" collapse
+// to one request instead of double-counting the same paper.
 func normalizeIDs(ids []string) []string {
 	seen := make(map[string]bool, len(ids))
 	out := make([]string, 0, len(ids))
 	for _, raw := range ids {
 		id := strings.TrimSpace(raw)
-		if id == "" || seen[id] {
+		if id == "" {
 			continue
 		}
-		seen[id] = true
+		canon := canonicalID(id)
+		if canon == "" || seen[canon] {
+			continue
+		}
+		seen[canon] = true
 		out = append(out, id)
 	}
 	return out
