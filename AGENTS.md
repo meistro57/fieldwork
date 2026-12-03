@@ -1,7 +1,7 @@
 # AGENTS Guide for FIELDWORK
 
 ## Repository State
-Milestones 0, 1 and 2 are complete. Parse results persist to `PARSED_DIR/{id}.json`. Next: M3 (chunking + Gemini embeddings).
+Milestones 0–4 are complete: harvest → parse (Marker) → embed (OpenRouter `google/gemini-embedding-2`) → Qdrant. Next: M5 resumable queue/progress, M6 query.
 
 Observed top-level files/directories:
 - `cmd/fieldwork/` Cobra CLI (`dig`, `query`, `status`)
@@ -13,6 +13,10 @@ Observed top-level files/directories:
 - `internal/marker/` Go client for Marker service parse endpoint
 - `internal/parsed/` atomic JSON persistence of parse results (`Save`, `Load`, `Path`)
 - `internal/store/` Redis store helpers (status/meta/dig keys)
+- `internal/chunker/` section-aware markdown chunking
+- `internal/embedder/` OpenRouter embeddings client (text + multimodal)
+- `internal/qdrant/` Qdrant REST client (collection bootstrap, upsert, delete-by-paper, count)
+- `internal/ingest/` per-paper chunk → embed → upsert orchestration
 - `python/marker_service/` FastAPI parse service
 - `.env.example`, `Makefile`, `docker-compose.yml`, `README.md`, `ROADMAP.md`
 
@@ -22,6 +26,8 @@ Observed top-level files/directories:
 - Start Marker + Qdrant + Redis: `make service-infra`
 - Marker with GPU: `make service-gpu`
 - Parse only: `make parse ARGS="--force"`
+- Embed only: `make embed ARGS="--workers 4"`
+- Qdrant integration test: `make test-qdrant` (needs live Qdrant)
 - Status check: `make status`
 - Harvest run: `make dig ARGS="--phase harvest --limit 5"`
 - Full run (harvest + parse): `make dig ARGS="--phase full --limit 5"`
@@ -34,7 +40,8 @@ Observed top-level files/directories:
 - `fieldwork dig`
   - `--phase harvest` executes Milestone 1 pipeline.
   - `--phase parse` parses papers in status `downloaded` (plus `parsed`/`failed` with `--force`).
-  - `--phase full` executes harvest, then parse.
+  - `--phase embed` embeds papers in status `parsed` (plus `done` with `--force`) → status `done`.
+  - `--phase full` executes harvest, parse, embed (embed skipped if `OPENROUTER_API_KEY` unset).
   - Successful parses are saved to `PARSED_DIR/{id}.json`, meta gets `parsed_path` etc., status -> `parsed`.
   - Failures set status `failed` and meta `parse_error`.
 - `fieldwork query <text>` is still a stub.
@@ -106,8 +113,8 @@ Gotcha: `fieldwork status` exits non-zero if any service is unhealthy.
 - Updates status `parsed` or `failed` and writes updated dig stats.
 
 ## Redis Key Contract (In Use)
-- `fieldwork:paper:{arxiv_id}:status` -> status string (`downloaded|parsed|failed` currently exercised)
-- `fieldwork:paper:{arxiv_id}:meta` -> hash (`title`, `authors`, `categories`, `submitted_at`, `pdf_url`)
+- `fieldwork:paper:{arxiv_id}:status` -> `downloaded|parsed|done|failed`
+- `fieldwork:paper:{arxiv_id}:meta` -> hash (`title`, `authors`, `categories`, `submitted_at`, `pdf_url`, `abstract`, parse_* and embed fields)
 - `fieldwork:dig:current` -> current dig timestamp
 - `fieldwork:dig:stats` -> hash (`total`, `downloaded`, `parsed`, `embedded`, `done`, `failed`)
 
@@ -134,8 +141,15 @@ Gotcha: `fieldwork status` exits non-zero if any service is unhealthy.
 - Compose publishes Marker on host port 8010 by default because 8000 is commonly taken.
 - If Marker runs in a container with a different mount path, set `MARKER_PDF_ROOT` so parse requests use container-visible PDF paths.
 
+## Ingestion Details
+- Embedding model `google/gemini-embedding-2` via OpenRouter `POST {OPENROUTER_BASE_URL}/embeddings`.
+- No task_type for Gemini Embedding 2: use `embedder.FormatDocument(title, text)` for stored content and `embedder.FormatQuery(q)` at query time. Mixing formats degrades retrieval.
+- Charts: one multimodal input `{content:[{type:text}, {type:image_url, image_url:{url:"data:image/png;base64,..."}}]}` → one joint vector.
+- Qdrant collection has named vectors `text`, `abstract`, `chart`; each point fills exactly one. Query with `using: "text"` etc.
+- Point IDs = UUIDv5-style hash of (arxiv_id, type, index). Ingest embeds first, then DeletePaper + Upsert.
+- Changing `EMBEDDING_DIMENSIONS` after the collection exists fails fast; use a new `QDRANT_COLLECTION` or delete the old one.
+
 ## Next Build Order
 Follow roadmap sequence:
-1. M3 Gemini embedding layer + chunking
-2. M4 Qdrant ingestion + pipeline orchestration
-3. M5 full resumable dig behavior (`force`, queue workers, progress)
+1. M5 resumable dig behavior (queue, progress)
+2. M6 `query` command (FormatQuery → search `text`/`abstract`/`chart` → fuse results)

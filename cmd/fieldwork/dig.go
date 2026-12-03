@@ -1,17 +1,24 @@
 package main
 
 import (
+	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"fieldwork/config"
+	"fieldwork/internal/chunker"
+	"fieldwork/internal/embedder"
 	"fieldwork/internal/harvester"
+	"fieldwork/internal/ingest"
 	"fieldwork/internal/marker"
 	"fieldwork/internal/parsed"
+	"fieldwork/internal/qdrant"
 	"fieldwork/internal/rss"
 	"fieldwork/internal/store"
 
@@ -24,6 +31,7 @@ func newDigCommand(cfg *config.Config) *cobra.Command {
 		category string
 		limit    int
 		force    bool
+		workers  int
 	)
 
 	cmd := &cobra.Command{
@@ -34,16 +42,21 @@ func newDigCommand(cfg *config.Config) *cobra.Command {
 Phases:
   harvest  fetch arXiv RSS, download PDFs, record status in Redis
   parse    send papers to the Marker service and save results to PARSED_DIR
-  full     harvest, then parse
+  embed    chunk parsed papers, embed via OpenRouter, upsert into Qdrant
+  full     harvest, then parse, then embed (embed is skipped if OPENROUTER_API_KEY is unset)
 
-Without --force, parse only touches papers with status "downloaded".
-With --force, parse also re-runs papers already "parsed" or "failed".`,
+Status flow: downloaded -> parsed -> done (failed = parse failure).
+
+Without --force, each phase only takes papers in its input status.
+With --force, parse also re-runs parsed/failed papers and embed also re-runs done papers.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if phase != "harvest" && phase != "parse" && phase != "full" {
-				return fmt.Errorf("unsupported phase %q (allowed: harvest, parse, full)", phase)
+			switch phase {
+			case "harvest", "parse", "embed", "full":
+			default:
+				return fmt.Errorf("unsupported phase %q (allowed: harvest, parse, embed, full)", phase)
 			}
-			out := cmd.OutOrStdout()
 			ctx := cmd.Context()
+			out := cmd.OutOrStdout()
 
 			redisStore, err := store.NewRedisStore(cfg.RedisURL)
 			if err != nil {
@@ -51,145 +64,305 @@ With --force, parse also re-runs papers already "parsed" or "failed".`,
 			}
 			defer redisStore.Close()
 
-			stats := map[string]any{"embedded": 0, "done": 0}
-			failedTotal := 0
+			stats := map[string]any{}
+			defer func() { _ = redisStore.SetDigStats(context.Background(), stats) }()
 
 			if phase == "harvest" || phase == "full" {
-				selectedCategories := cfg.ArxivCategories
-				if category != "" {
-					selectedCategories = []string{category}
-				}
-
-				h := harvester.New(
-					rss.NewClient(nil),
-					redisStore,
-					cfg.PDFCacheDir,
-					time.Duration(cfg.ArxivRateLimitSeconds)*time.Second,
-				)
-				harvestResult, err := h.Harvest(ctx, selectedCategories, limit)
-				if err != nil {
+				if err := runHarvest(ctx, out, cfg, redisStore, category, limit, stats); err != nil {
 					return err
 				}
-				fmt.Fprintf(out, "harvest complete: total=%d downloaded=%d skipped=%d failed=%d\n",
-					harvestResult.Total, harvestResult.Downloaded, harvestResult.Skipped, harvestResult.Failed)
-
-				stats["total"] = harvestResult.Total
-				stats["downloaded"] = harvestResult.Downloaded
-				failedTotal += harvestResult.Failed
-
-				if phase == "harvest" {
-					stats["failed"] = failedTotal
-					_ = redisStore.SetDigStats(ctx, stats)
+			}
+			if phase == "parse" || phase == "full" {
+				if err := runParse(ctx, out, cfg, redisStore, force, stats); err != nil {
+					return err
+				}
+			}
+			if phase == "embed" || phase == "full" {
+				if phase == "full" && cfg.OpenRouterAPIKey == "" {
+					fmt.Fprintln(out, "embed: skipped (OPENROUTER_API_KEY not set)")
 					return nil
 				}
-			}
-
-			// ---- parse
-			statuses := []string{"downloaded"}
-			if force {
-				statuses = append(statuses, "parsed", "failed")
-			}
-			var ids []string
-			seen := map[string]bool{}
-			for _, st := range statuses {
-				list, err := redisStore.ListByStatus(ctx, st)
-				if err != nil {
-					return fmt.Errorf("list %s papers from redis: %w", st, err)
+				if workers <= 0 {
+					workers = cfg.PipelineWorkers
 				}
-				for _, id := range list {
-					id = strings.TrimSpace(id)
-					if id != "" && !seen[id] {
-						seen[id] = true
-						ids = append(ids, id)
-					}
+				if err := runEmbed(ctx, out, cfg, redisStore, force, workers, stats); err != nil {
+					return err
 				}
 			}
-			sort.Strings(ids)
-
-			if len(ids) == 0 {
-				fmt.Fprintln(out, "parse: nothing to do (no papers with status downloaded; use --force to re-parse)")
-				return nil
-			}
-			fmt.Fprintf(out, "parse: %d paper(s) queued (force=%t, marker=%s)\n", len(ids), force, cfg.MarkerServiceURL)
-
-			markerClient := marker.NewClient(cfg.MarkerServiceURL, time.Duration(cfg.MarkerServiceTimeoutSeconds)*time.Second)
-
-			// Marker may run in a container that sees the PDF cache at a
-			// different path (MARKER_PDF_ROOT); the host still checks PDFCacheDir.
-			markerRoot := cfg.PDFCacheDir
-			if cfg.MarkerPDFRoot != "" {
-				markerRoot = cfg.MarkerPDFRoot
-			}
-
-			parsedCount, parseFailed := 0, 0
-			for i, id := range ids {
-				prefix := fmt.Sprintf("  [%d/%d] %s", i+1, len(ids), id)
-
-				if _, err := os.Stat(filepath.Join(cfg.PDFCacheDir, id+".pdf")); err != nil {
-					parseFailed++
-					markFailed(cmd, redisStore, id, "pdf missing from cache: "+err.Error())
-					fmt.Fprintf(out, "%s  FAILED  pdf missing from %s\n", prefix, cfg.PDFCacheDir)
-					continue
-				}
-
-				started := time.Now()
-				result, err := markerClient.Parse(ctx, filepath.ToSlash(filepath.Join(markerRoot, id+".pdf")))
-				if err != nil {
-					parseFailed++
-					markFailed(cmd, redisStore, id, err.Error())
-					fmt.Fprintf(out, "%s  FAILED  %v\n", prefix, err)
-					continue
-				}
-
-				path, err := parsed.Save(cfg.ParsedDir, id, result)
-				if err != nil {
-					parseFailed++
-					markFailed(cmd, redisStore, id, "save parse result: "+err.Error())
-					fmt.Fprintf(out, "%s  FAILED  %v\n", prefix, err)
-					continue
-				}
-
-				_ = redisStore.SetMetaFields(ctx, id, map[string]any{
-					"parsed_path":  path,
-					"parsed_at":    time.Now().UTC().Format(time.RFC3339),
-					"parse_chars":  len(result.Markdown),
-					"parse_charts": len(result.Charts),
-					"parse_pages":  result.PageCount,
-					"parse_error":  "",
-				})
-				if err := redisStore.SetStatus(ctx, id, "parsed"); err != nil {
-					parseFailed++
-					fmt.Fprintf(out, "%s  FAILED  set status: %v\n", prefix, err)
-					continue
-				}
-				parsedCount++
-				fmt.Fprintf(out, "%s  ok  %d chars, %d sections, %d charts, %d latex  (%s)\n",
-					prefix, len(result.Markdown), len(result.Sections), len(result.Charts), len(result.LatexBlocks),
-					time.Since(started).Round(time.Second))
-			}
-
-			stats["parsed"] = parsedCount
-			stats["failed"] = failedTotal + parseFailed
-			_ = redisStore.SetDigStats(ctx, stats)
-
-			fmt.Fprintf(out, "parse complete: parsed=%d failed=%d (results in %s)\n", parsedCount, parseFailed, cfg.ParsedDir)
 			return nil
 		},
 	}
 
-	cmd.Flags().StringVar(&phase, "phase", "full", "pipeline phase to run: harvest | parse | full")
+	cmd.Flags().StringVar(&phase, "phase", "full", "pipeline phase: harvest | parse | embed | full")
 	cmd.Flags().StringVar(&category, "category", "", "override arXiv category filter (harvest)")
 	cmd.Flags().IntVar(&limit, "limit", cfg.ArxivPaperLimit, "maximum papers to harvest")
-	cmd.Flags().BoolVar(&force, "force", false, "re-parse papers already parsed or failed")
+	cmd.Flags().BoolVar(&force, "force", false, "re-run papers already past this phase")
+	cmd.Flags().IntVar(&workers, "workers", 0, "concurrent papers during embed (default PIPELINE_WORKERS)")
 
 	return cmd
 }
 
-func markFailed(cmd *cobra.Command, s *store.RedisStore, id, reason string) {
-	ctx := cmd.Context()
-	if len(reason) > 500 {
-		reason = reason[:500]
+// ------------------------------------------------------------------ harvest
+
+func runHarvest(ctx context.Context, out io.Writer, cfg *config.Config, s *store.RedisStore, category string, limit int, stats map[string]any) error {
+	categories := cfg.ArxivCategories
+	if category != "" {
+		categories = []string{category}
 	}
+	h := harvester.New(rss.NewClient(nil), s, cfg.PDFCacheDir, time.Duration(cfg.ArxivRateLimitSeconds)*time.Second)
+	r, err := h.Harvest(ctx, categories, limit)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "harvest complete: total=%d downloaded=%d skipped=%d failed=%d\n", r.Total, r.Downloaded, r.Skipped, r.Failed)
+	stats["total"], stats["downloaded"] = r.Total, r.Downloaded
+	addInt(stats, "failed", r.Failed)
+	return nil
+}
+
+// -------------------------------------------------------------------- parse
+
+func runParse(ctx context.Context, out io.Writer, cfg *config.Config, s *store.RedisStore, force bool, stats map[string]any) error {
+	statuses := []string{"downloaded"}
+	if force {
+		statuses = append(statuses, "parsed", "failed")
+	}
+	ids, err := idsWithStatus(ctx, s, statuses...)
+	if err != nil {
+		return err
+	}
+	if len(ids) == 0 {
+		fmt.Fprintln(out, "parse: nothing to do (no papers with status downloaded; --force re-parses)")
+		return nil
+	}
+	fmt.Fprintf(out, "parse: %d paper(s) queued (force=%t, marker=%s)\n", len(ids), force, cfg.MarkerServiceURL)
+
+	client := marker.NewClient(cfg.MarkerServiceURL, time.Duration(cfg.MarkerServiceTimeoutSeconds)*time.Second)
+	// Marker may run in a container that sees the PDF cache at a different
+	// path (MARKER_PDF_ROOT); the host still checks PDFCacheDir.
+	markerRoot := cfg.PDFCacheDir
+	if cfg.MarkerPDFRoot != "" {
+		markerRoot = cfg.MarkerPDFRoot
+	}
+
+	ok, failed := 0, 0
+	for i, id := range ids {
+		prefix := fmt.Sprintf("  [%d/%d] %s", i+1, len(ids), id)
+		fail := func(reason string) {
+			failed++
+			setFailed(ctx, s, id, "parse_error", reason)
+			fmt.Fprintf(out, "%s  FAILED  %s\n", prefix, reason)
+		}
+
+		if _, err := os.Stat(filepath.Join(cfg.PDFCacheDir, id+".pdf")); err != nil {
+			fail("pdf missing from " + cfg.PDFCacheDir)
+			continue
+		}
+		started := time.Now()
+		result, err := client.Parse(ctx, filepath.ToSlash(filepath.Join(markerRoot, id+".pdf")))
+		if err != nil {
+			fail(err.Error())
+			continue
+		}
+		path, err := parsed.Save(cfg.ParsedDir, id, result)
+		if err != nil {
+			fail("save parse result: " + err.Error())
+			continue
+		}
+		_ = s.SetMetaFields(ctx, id, map[string]any{
+			"parsed_path":  path,
+			"parsed_at":    time.Now().UTC().Format(time.RFC3339),
+			"parse_chars":  len(result.Markdown),
+			"parse_charts": len(result.Charts),
+			"parse_pages":  result.PageCount,
+			"parse_error":  "",
+		})
+		if err := s.SetStatus(ctx, id, "parsed"); err != nil {
+			fail("set status: " + err.Error())
+			continue
+		}
+		ok++
+		fmt.Fprintf(out, "%s  ok  %d chars, %d sections, %d charts, %d latex  (%s)\n",
+			prefix, len(result.Markdown), len(result.Sections), len(result.Charts), len(result.LatexBlocks),
+			time.Since(started).Round(time.Second))
+	}
+	stats["parsed"] = ok
+	addInt(stats, "failed", failed)
+	fmt.Fprintf(out, "parse complete: parsed=%d failed=%d (results in %s)\n", ok, failed, cfg.ParsedDir)
+	return nil
+}
+
+// -------------------------------------------------------------------- embed
+
+func runEmbed(ctx context.Context, out io.Writer, cfg *config.Config, s *store.RedisStore, force bool, workers int, stats map[string]any) error {
+	if cfg.OpenRouterAPIKey == "" {
+		return fmt.Errorf("embed needs OPENROUTER_API_KEY (get one at https://openrouter.ai/keys)")
+	}
+	statuses := []string{"parsed"}
+	if force {
+		statuses = append(statuses, "done")
+	}
+	ids, err := idsWithStatus(ctx, s, statuses...)
+	if err != nil {
+		return err
+	}
+	if len(ids) == 0 {
+		fmt.Fprintln(out, "embed: nothing to do (no papers with status parsed; --force re-embeds done papers)")
+		return nil
+	}
+
+	qc := qdrant.New(cfg.QdrantURL, cfg.QdrantAPIKey, cfg.QdrantCollection)
+	created, err := qc.EnsureCollection(ctx, cfg.EmbeddingDimensions)
+	if err != nil {
+		return err
+	}
+	if created {
+		fmt.Fprintf(out, "embed: created Qdrant collection %q (text/abstract/chart, %d dims, cosine)\n", cfg.QdrantCollection, cfg.EmbeddingDimensions)
+	}
+
+	emb := embedder.New(cfg.OpenRouterBaseURL, cfg.OpenRouterAPIKey, cfg.EmbeddingModel, cfg.EmbeddingDimensions, cfg.EmbedBatchSize)
+	chunkOpts := chunker.DefaultOptions()
+	chunkOpts.MaxTokens, chunkOpts.OverlapTokens = cfg.ChunkTokens, cfg.ChunkOverlapTokens
+	ing := &ingest.Ingester{
+		Embedder: emb,
+		Store:    qc,
+		Model:    cfg.EmbeddingModel,
+		Opts:     ingest.Options{Chunk: chunkOpts, MaxCharts: cfg.MaxChartsPerPaper, MinChartB64: 2000},
+	}
+
+	if workers > len(ids) {
+		workers = len(ids)
+	}
+	fmt.Fprintf(out, "embed: %d paper(s) queued (force=%t, model=%s, workers=%d, collection=%s)\n",
+		len(ids), force, cfg.EmbeddingModel, workers, cfg.QdrantCollection)
+
+	var (
+		mu                sync.Mutex
+		done, failed, pts int
+		jobs              = make(chan string)
+		wg                sync.WaitGroup
+		started           = time.Now()
+	)
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for id := range jobs {
+				line, n, err := embedOne(ctx, cfg, s, ing, id)
+				mu.Lock()
+				prefix := fmt.Sprintf("  [%d/%d] %s", done+failed+1, len(ids), id)
+				if err != nil {
+					failed++
+					fmt.Fprintf(out, "%s  FAILED  %v\n", prefix, err)
+				} else {
+					done++
+					pts += n
+					fmt.Fprintf(out, "%s  ok  %s\n", prefix, line)
+				}
+				mu.Unlock()
+			}
+		}()
+	}
+feed:
+	for _, id := range ids {
+		select {
+		case jobs <- id:
+		case <-ctx.Done():
+			break feed
+		}
+	}
+	close(jobs)
+	wg.Wait()
+
+	reqs, tokens, cost := emb.Usage.Snapshot()
+	stats["embedded"], stats["done"] = done, done
+	addInt(stats, "failed", failed)
+	fmt.Fprintf(out, "embed complete: done=%d failed=%d points=%d  |  %d requests, %d tokens, $%.4f  (%s)\n",
+		done, failed, pts, reqs, tokens, cost, time.Since(started).Round(time.Second))
+	return ctx.Err()
+}
+
+// embedOne ingests one paper and records the outcome in Redis. On failure the
+// status stays "parsed" so the next run retries it; the reason goes to
+// meta embed_error.
+func embedOne(ctx context.Context, cfg *config.Config, s *store.RedisStore, ing *ingest.Ingester, id string) (string, int, error) {
+	fail := func(err error) (string, int, error) {
+		_ = s.SetMetaFields(ctx, id, map[string]any{"embed_error": truncate(err.Error(), 500)})
+		return "", 0, err
+	}
+
+	path, _ := s.GetMetaField(ctx, id, "parsed_path")
+	dir := cfg.ParsedDir
+	if path != "" {
+		dir = filepath.Dir(path)
+	}
+	doc, err := parsed.Load(dir, id)
+	if err != nil {
+		return fail(fmt.Errorf("load parse result: %w (re-run --phase parse --force)", err))
+	}
+	meta, err := s.GetMeta(ctx, id)
+	if err != nil {
+		return fail(fmt.Errorf("read meta: %w", err))
+	}
+
+	res, err := ing.Paper(ctx, meta, doc)
+	if err != nil {
+		return fail(err)
+	}
+
+	_ = s.SetMetaFields(ctx, id, map[string]any{
+		"embedded_at":     time.Now().UTC().Format(time.RFC3339),
+		"embedding_model": cfg.EmbeddingModel,
+		"points_text":     res.TextPoints,
+		"points_abstract": res.AbstractPoints,
+		"points_chart":    res.ChartPoints,
+		"embed_error":     "",
+	})
+	if err := s.SetStatus(ctx, id, "done"); err != nil {
+		return fail(fmt.Errorf("set status: %w", err))
+	}
+	line := fmt.Sprintf("%d text, %d abstract, %d charts", res.TextPoints, res.AbstractPoints, res.ChartPoints)
+	if res.ChartsSkipped > 0 {
+		line += fmt.Sprintf(" (%d small/extra images skipped)", res.ChartsSkipped)
+	}
+	return line + fmt.Sprintf("  (%s)", res.Duration.Round(100*time.Millisecond)), res.Total(), nil
+}
+
+// ------------------------------------------------------------------ helpers
+
+func idsWithStatus(ctx context.Context, s *store.RedisStore, statuses ...string) ([]string, error) {
+	seen := map[string]bool{}
+	var ids []string
+	for _, st := range statuses {
+		list, err := s.ListByStatus(ctx, st)
+		if err != nil {
+			return nil, fmt.Errorf("list %s papers from redis: %w", st, err)
+		}
+		for _, id := range list {
+			id = strings.TrimSpace(id)
+			if id != "" && !seen[id] {
+				seen[id] = true
+				ids = append(ids, id)
+			}
+		}
+	}
+	sort.Strings(ids)
+	return ids, nil
+}
+
+func setFailed(ctx context.Context, s *store.RedisStore, id, field, reason string) {
 	_ = s.SetStatus(ctx, id, "failed")
-	_ = s.SetMetaFields(ctx, id, map[string]any{"parse_error": reason})
+	_ = s.SetMetaFields(ctx, id, map[string]any{field: truncate(reason, 500)})
+}
+
+func addInt(m map[string]any, key string, n int) {
+	cur, _ := m[key].(int)
+	m[key] = cur + n
+}
+
+func truncate(s string, n int) string {
+	if len(s) > n {
+		return s[:n]
+	}
+	return s
 }

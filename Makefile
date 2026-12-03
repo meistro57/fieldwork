@@ -1,6 +1,6 @@
 BINARY=bin/fieldwork
 
-.PHONY: build service service-gpu service-infra logs dig parse query status test clean
+.PHONY: build service service-gpu service-infra logs dig parse embed query status test test-qdrant clean
 
 build:
 	mkdir -p bin
@@ -26,6 +26,9 @@ dig:
 parse:
 	go run ./cmd/fieldwork dig --phase parse $(ARGS)
 
+embed:
+	go run ./cmd/fieldwork dig --phase embed $(ARGS)
+
 query:
 	go run ./cmd/fieldwork query "$(QUERY)" $(ARGS)
 
@@ -35,6 +38,10 @@ status:
 test:
 	go test ./...
 	python3 -m compileall -q python/marker_service
+
+# Integration test against a live Qdrant (uses a throwaway collection)
+test-qdrant:
+	QDRANT_IT_URL=$${QDRANT_URL:-http://localhost:6333} go test ./internal/ingest -run Integration -v
 
 clean:
 	rm -rf bin

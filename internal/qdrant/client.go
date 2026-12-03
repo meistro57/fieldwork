@@ -1,0 +1,215 @@
+// Package qdrant is a small REST client for the fieldwork collection:
+// bootstrap with named vectors, upsert in batches, replace a paper's points.
+package qdrant
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha1"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"sort"
+	"strings"
+	"time"
+)
+
+// Named vectors in the fieldwork collection.
+const (
+	VectorText     = "text"
+	VectorAbstract = "abstract"
+	VectorChart    = "chart"
+)
+
+// VectorNames lists every named vector the collection carries.
+var VectorNames = []string{VectorText, VectorAbstract, VectorChart}
+
+// Point is one upsert. Each point fills exactly one named vector.
+type Point struct {
+	ID      string               `json:"id"`
+	Vector  map[string][]float32 `json:"vector"`
+	Payload map[string]any       `json:"payload"`
+}
+
+// Client talks to Qdrant's HTTP API.
+type Client struct {
+	BaseURL    string
+	APIKey     string
+	Collection string
+	HTTPClient *http.Client
+	BatchSize  int
+}
+
+// New builds a client.
+func New(baseURL, apiKey, collection string) *Client {
+	return &Client{
+		BaseURL:    strings.TrimRight(baseURL, "/"),
+		APIKey:     apiKey,
+		Collection: collection,
+		HTTPClient: &http.Client{Timeout: 60 * time.Second},
+		BatchSize:  64,
+	}
+}
+
+// PointID makes a stable UUID from its parts, so re-ingesting a paper
+// overwrites the same points instead of duplicating them.
+func PointID(parts ...string) string {
+	h := sha1.Sum([]byte(strings.Join(parts, "\x1f")))
+	h[6] = (h[6] & 0x0f) | 0x50 // version 5
+	h[8] = (h[8] & 0x3f) | 0x80 // RFC 4122 variant
+	return fmt.Sprintf("%x-%x-%x-%x-%x", h[0:4], h[4:6], h[6:8], h[8:10], h[10:16])
+}
+
+// EnsureCollection creates the collection with text/abstract/chart named
+// vectors (cosine) if missing, verifies sizes if present, and creates the
+// payload indexes used for filtering.
+func (c *Client) EnsureCollection(ctx context.Context, dims int) (created bool, err error) {
+	var info struct {
+		Result struct {
+			Config struct {
+				Params struct {
+					Vectors json.RawMessage `json:"vectors"`
+				} `json:"params"`
+			} `json:"config"`
+		} `json:"result"`
+	}
+	status, err := c.call(ctx, http.MethodGet, "/collections/"+c.Collection, nil, &info)
+	switch {
+	case err != nil && status != http.StatusNotFound:
+		return false, err
+	case status == http.StatusNotFound:
+		vectors := map[string]any{}
+		for _, name := range VectorNames {
+			vectors[name] = map[string]any{"size": dims, "distance": "Cosine", "on_disk": true}
+		}
+		if _, err := c.call(ctx, http.MethodPut, "/collections/"+c.Collection, map[string]any{
+			"vectors":           vectors,
+			"on_disk_payload":   true,
+			"optimizers_config": map[string]any{"default_segment_number": 2},
+		}, nil); err != nil {
+			return false, fmt.Errorf("create collection %s: %w", c.Collection, err)
+		}
+		created = true
+	default:
+		var named map[string]struct {
+			Size int `json:"size"`
+		}
+		if err := json.Unmarshal(info.Result.Config.Params.Vectors, &named); err != nil || len(named) == 0 {
+			return false, fmt.Errorf("collection %s exists but has no named vectors; it was not created by fieldwork (pick another QDRANT_COLLECTION)", c.Collection)
+		}
+		var problems []string
+		for _, name := range VectorNames {
+			v, ok := named[name]
+			switch {
+			case !ok:
+				problems = append(problems, fmt.Sprintf("missing vector %q", name))
+			case v.Size != dims:
+				problems = append(problems, fmt.Sprintf("vector %q is %d dims, EMBEDDING_DIMENSIONS is %d", name, v.Size, dims))
+			}
+		}
+		if len(problems) > 0 {
+			sort.Strings(problems)
+			return false, fmt.Errorf("collection %s incompatible: %s", c.Collection, strings.Join(problems, "; "))
+		}
+	}
+
+	for field, schema := range map[string]string{
+		"arxiv_id":     "keyword",
+		"point_type":   "keyword",
+		"categories":   "keyword",
+		"submitted_at": "datetime",
+	} {
+		if _, err := c.call(ctx, http.MethodPut, "/collections/"+c.Collection+"/index?wait=true",
+			map[string]any{"field_name": field, "field_schema": schema}, nil); err != nil {
+			return created, fmt.Errorf("create payload index %s: %w", field, err)
+		}
+	}
+	return created, nil
+}
+
+// DeletePaper removes every point for an arXiv ID (used before re-ingest so
+// a paper that now chunks differently leaves no stale points behind).
+func (c *Client) DeletePaper(ctx context.Context, arxivID string) error {
+	_, err := c.call(ctx, http.MethodPost, "/collections/"+c.Collection+"/points/delete?wait=true", map[string]any{
+		"filter": map[string]any{"must": []any{
+			map[string]any{"key": "arxiv_id", "match": map[string]any{"value": arxivID}},
+		}},
+	}, nil)
+	return err
+}
+
+// Upsert writes points in batches.
+func (c *Client) Upsert(ctx context.Context, points []Point) error {
+	size := c.BatchSize
+	if size <= 0 {
+		size = 64
+	}
+	for start := 0; start < len(points); start += size {
+		end := min(start+size, len(points))
+		if _, err := c.call(ctx, http.MethodPut, "/collections/"+c.Collection+"/points?wait=true",
+			map[string]any{"points": points[start:end]}, nil); err != nil {
+			return fmt.Errorf("upsert points %d-%d: %w", start, end-1, err)
+		}
+	}
+	return nil
+}
+
+// Count returns the exact number of points, optionally for one paper.
+func (c *Client) Count(ctx context.Context, arxivID string) (int, error) {
+	body := map[string]any{"exact": true}
+	if arxivID != "" {
+		body["filter"] = map[string]any{"must": []any{
+			map[string]any{"key": "arxiv_id", "match": map[string]any{"value": arxivID}},
+		}}
+	}
+	var out struct {
+		Result struct {
+			Count int `json:"count"`
+		} `json:"result"`
+	}
+	if _, err := c.call(ctx, http.MethodPost, "/collections/"+c.Collection+"/points/count", body, &out); err != nil {
+		return 0, err
+	}
+	return out.Result.Count, nil
+}
+
+func (c *Client) call(ctx context.Context, method, path string, body any, out any) (int, error) {
+	var rdr io.Reader
+	if body != nil {
+		buf, err := json.Marshal(body)
+		if err != nil {
+			return 0, err
+		}
+		rdr = bytes.NewReader(buf)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.BaseURL+path, rdr)
+	if err != nil {
+		return 0, err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if c.APIKey != "" {
+		req.Header.Set("api-key", c.APIKey)
+	}
+	res, err := c.HTTPClient.Do(req)
+	if err != nil {
+		return 0, fmt.Errorf("qdrant %s %s: %w", method, path, err)
+	}
+	defer res.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(res.Body, 8<<20))
+	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		msg := strings.TrimSpace(string(raw))
+		if len(msg) > 400 {
+			msg = msg[:400]
+		}
+		return res.StatusCode, fmt.Errorf("qdrant %s %s: %s %s", method, path, res.Status, msg)
+	}
+	if out != nil {
+		if err := json.Unmarshal(raw, out); err != nil {
+			return res.StatusCode, fmt.Errorf("decode qdrant response: %w", err)
+		}
+	}
+	return res.StatusCode, nil
+}

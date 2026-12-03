@@ -13,13 +13,19 @@ type Config struct {
 	ArxivCategories               []string
 	ArxivPaperLimit               int
 	ArxivRateLimitSeconds         int
-	GeminiAPIKey                  string
-	GeminiEmbeddingModel          string
-	GeminiEmbeddingDimensions     int
+	OpenRouterAPIKey              string
+	OpenRouterBaseURL             string
+	EmbeddingModel                string
+	EmbeddingDimensions           int
+	EmbedBatchSize                int
+	ChunkTokens                   int
+	ChunkOverlapTokens            int
+	MaxChartsPerPaper             int
 	MarkerServiceURL              string
 	MarkerServiceTimeoutSeconds   int
 	QdrantURL                     string
 	QdrantCollection              string
+	QdrantAPIKey                  string
 	RedisURL                      string
 	RedisCacheTTLHours            int
 	RedisCacheSimilarityThreshold float64
@@ -37,13 +43,19 @@ func Load() (*Config, error) {
 		ArxivCategories:               getCSV("ARXIV_CATEGORIES", "quant-ph,gr-qc,hep-th,hep-ph,math-ph,cond-mat"),
 		ArxivPaperLimit:               getInt("ARXIV_PAPER_LIMIT", 50),
 		ArxivRateLimitSeconds:         getInt("ARXIV_RATE_LIMIT_SECONDS", 3),
-		GeminiAPIKey:                  strings.TrimSpace(os.Getenv("GEMINI_API_KEY")),
-		GeminiEmbeddingModel:          getString("GEMINI_EMBEDDING_MODEL", "text-embedding-004"),
-		GeminiEmbeddingDimensions:     getInt("GEMINI_EMBEDDING_DIMENSIONS", 3072),
+		OpenRouterAPIKey:              strings.TrimSpace(os.Getenv("OPENROUTER_API_KEY")),
+		OpenRouterBaseURL:             getString("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1"),
+		EmbeddingModel:                getString("EMBEDDING_MODEL", "google/gemini-embedding-2"),
+		EmbeddingDimensions:           getInt("EMBEDDING_DIMENSIONS", 3072),
+		EmbedBatchSize:                getInt("EMBED_BATCH_SIZE", 16),
+		ChunkTokens:                   getInt("CHUNK_TOKENS", 512),
+		ChunkOverlapTokens:            getInt("CHUNK_OVERLAP_TOKENS", 64),
+		MaxChartsPerPaper:             getInt("MAX_CHARTS_PER_PAPER", 40),
 		MarkerServiceURL:              getString("MARKER_SERVICE_URL", "http://localhost:8000"),
 		MarkerServiceTimeoutSeconds:   getInt("MARKER_SERVICE_TIMEOUT_SECONDS", 600),
 		QdrantURL:                     getString("QDRANT_URL", "http://localhost:6333"),
 		QdrantCollection:              getString("QDRANT_COLLECTION", "fieldwork"),
+		QdrantAPIKey:                  strings.TrimSpace(os.Getenv("QDRANT_API_KEY")),
 		RedisURL:                      getString("REDIS_URL", "redis://localhost:6379"),
 		RedisCacheTTLHours:            getInt("REDIS_CACHE_TTL_HOURS", 24),
 		RedisCacheSimilarityThreshold: getFloat("REDIS_CACHE_SIMILARITY_THRESHOLD", 0.92),
@@ -73,8 +85,23 @@ func (c *Config) Validate() error {
 	if c.ArxivRateLimitSeconds <= 0 {
 		errs = append(errs, "ARXIV_RATE_LIMIT_SECONDS must be > 0")
 	}
-	if c.GeminiEmbeddingDimensions <= 0 {
-		errs = append(errs, "GEMINI_EMBEDDING_DIMENSIONS must be > 0")
+	if c.EmbeddingDimensions <= 0 || c.EmbeddingDimensions > 3072 {
+		errs = append(errs, "EMBEDDING_DIMENSIONS must be between 1 and 3072")
+	}
+	if strings.TrimSpace(c.EmbeddingModel) == "" {
+		errs = append(errs, "EMBEDDING_MODEL cannot be empty")
+	}
+	if c.EmbedBatchSize <= 0 {
+		errs = append(errs, "EMBED_BATCH_SIZE must be > 0")
+	}
+	if c.ChunkTokens < 64 {
+		errs = append(errs, "CHUNK_TOKENS must be >= 64")
+	}
+	if c.ChunkOverlapTokens < 0 || c.ChunkOverlapTokens >= c.ChunkTokens {
+		errs = append(errs, "CHUNK_OVERLAP_TOKENS must be >= 0 and < CHUNK_TOKENS")
+	}
+	if c.MaxChartsPerPaper < 0 {
+		errs = append(errs, "MAX_CHARTS_PER_PAPER must be >= 0")
 	}
 	if strings.TrimSpace(c.MarkerServiceURL) == "" {
 		errs = append(errs, "MARKER_SERVICE_URL cannot be empty")

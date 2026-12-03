@@ -2,20 +2,22 @@
 
 <img width="751" height="751" alt="image" src="https://github.com/user-attachments/assets/0d15acdb-e542-4470-b842-afb4e79f9255" />
 
-FIELDWORK is a Go CLI and Python Marker sidecar for harvesting and parsing arXiv physics papers.
+FIELDWORK is a Go CLI and Python Marker sidecar that harvests arXiv physics papers, parses them, and ingests them into Qdrant as multimodal embeddings.
 
 ## Current Milestone Status
 - Milestone 0 scaffold: complete
 - Milestone 1 harvest phase: complete (`RSS -> PDF cache -> Redis status/meta`)
 - Milestone 2 parsing: complete (`marker-pdf 1.x -> /parse -> data/parsed/{id}.json`)
-- Milestones 3+: not implemented yet (`query` is still a stub)
+- Milestones 3–4 ingestion: implemented (`chunk -> OpenRouter google/gemini-embedding-2 -> Qdrant named vectors`)
+- Milestones 5+: not implemented yet (`query` is still a stub)
 
 See `ROADMAP.md` for milestone tracker and acceptance criteria.
 
 ## Prerequisites
 - Go toolchain version compatible with `go.mod`
 - Docker + Docker Compose
-- Network access to `rss.arxiv.org` and `arxiv.org`
+- Network access to `rss.arxiv.org`, `arxiv.org` and `openrouter.ai`
+- An OpenRouter API key (`OPENROUTER_API_KEY`) for the embed phase
 - Optional: NVIDIA GPU + `nvidia-container-toolkit` (CPU works, just slower)
 
 ## Quickstart
@@ -30,7 +32,7 @@ make service-infra
 
 make logs          # wait for "marker models ready" (first run downloads several GB)
 ./bin/fieldwork status
-./bin/fieldwork dig --phase full --limit 3
+./bin/fieldwork dig --phase full --limit 3   # harvest + parse + embed
 ```
 
 ## Main Commands
@@ -38,7 +40,9 @@ make logs          # wait for "marker models ready" (first run downloads several
 ./bin/fieldwork dig --phase harvest --limit 5   # download only
 ./bin/fieldwork dig --phase parse               # parse papers with status "downloaded"
 ./bin/fieldwork dig --phase parse --force       # re-parse parsed + failed papers too
-./bin/fieldwork dig --phase full --limit 5      # harvest, then parse
+./bin/fieldwork dig --phase embed               # embed papers with status "parsed" into Qdrant
+./bin/fieldwork dig --phase embed --force       # re-embed "done" papers too
+./bin/fieldwork dig --phase full --limit 5      # harvest, parse, embed
 ./bin/fieldwork status
 ./bin/fieldwork query "non-adiabatic transitions"   # stub
 ```
@@ -51,6 +55,8 @@ make logs          # wait for "marker models ready" (first run downloads several
 - `make logs` — follow Marker logs
 - `make dig ARGS="--phase full --limit 5"`
 - `make parse ARGS="--force"`
+- `make embed ARGS="--workers 4"`
+- `make test-qdrant` — integration test against a live Qdrant (throwaway collection)
 - `make query QUERY="text"`
 - `make status`
 - `make test`
@@ -60,8 +66,10 @@ make logs          # wait for "marker models ready" (first run downloads several
 - `fieldwork dig`
   - `--phase harvest`: RSS harvest + PDF download only.
   - `--phase parse`: parse papers in Redis status `downloaded` via the Marker service.
-  - `--phase full` (default): harvest, then parse.
-  - `--force`: parse also re-runs papers with status `parsed` or `failed`.
+  - `--phase embed`: chunk + embed papers in status `parsed`, upsert into Qdrant, status -> `done`.
+  - `--phase full` (default): harvest, parse, embed (embed skipped with a notice if no OpenRouter key).
+  - `--force`: parse re-runs `parsed`/`failed` papers; embed re-runs `done` papers.
+  - `--workers N`: papers embedded concurrently (default `PIPELINE_WORKERS`).
   - `--category`: overrides configured category list for the harvest.
   - `--limit`: overrides configured paper limit for the harvest.
   - Prints one line per paper with chars / sections / charts / latex counts and time taken.
@@ -93,6 +101,29 @@ FastAPI sidecar wrapping marker-pdf 1.x (`PdfConverter` + `create_model_dict`).
 Python dependency note:
 - `marker-pdf==1.10.0` requires `Pillow>=10.1.0,<11.0.0`; repo pins `Pillow==10.4.0`.
 
+## Ingestion (Embed Phase)
+Each parsed paper becomes three kinds of Qdrant points in collection `QDRANT_COLLECTION`
+(created on first embed with named vectors `text`, `abstract`, `chart`, 3072 dims, cosine,
+plus keyword indexes on `arxiv_id`, `point_type`, `categories` and a datetime index on `submitted_at`):
+
+| Point type | Named vector | Embedded content |
+|---|---|---|
+| `text_chunk` | `text` | Section-aware chunks, ~512 tokens with 64 overlap; References/Acknowledgments skipped |
+| `abstract` | `abstract` | RSS abstract (preamble stripped), else the parsed Abstract section |
+| `chart` | `chart` | Figure image + caption + surrounding text, as one joint multimodal embedding |
+
+- Model: `google/gemini-embedding-2` through OpenRouter's `/embeddings` endpoint.
+- Gemini Embedding 2 has no task-type parameter; documents are sent as
+  `title: {paper title} | text: {content}` and queries should be sent as
+  `task: search result | query: {question}` (`embedder.FormatQuery`).
+- Vectors are L2-normalized client-side (required if `EMBEDDING_DIMENSIONS` < 3072).
+- Point IDs are deterministic UUIDs (`arxiv_id` + type + index). A paper is fully
+  embedded first, then its old points are deleted and the new ones upserted, so a
+  failed embed never wipes existing data and a re-ingest never leaves stale chunks.
+- Images under ~1.5 KB (logos, glyphs) are skipped; at most `MAX_CHARTS_PER_PAPER` per paper.
+- Embed failures leave status `parsed` (retried next run) with the reason in meta `embed_error`.
+- The run ends with request count, tokens and OpenRouter cost.
+
 ## Harvest + Parse Notes
 - RSS fetch uses `https://rss.arxiv.org/rss/{category}` per category.
 - Items are merged across categories, deduplicated by arXiv ID, and trimmed to `--limit`.
@@ -100,9 +131,10 @@ Python dependency note:
 - `./data` is mounted into the Marker container at `/data`, so set `MARKER_PDF_ROOT=/data/pdfs`.
 - Parse results are written atomically to `PARSED_DIR/{arxiv_id}.json` (default `./data/parsed`).
 - Redis keys:
-  - `fieldwork:paper:{arxiv_id}:status` — `downloaded | parsed | failed`
-  - `fieldwork:paper:{arxiv_id}:meta` — harvest fields plus `parsed_path`, `parsed_at`,
-    `parse_chars`, `parse_charts`, `parse_pages`, `parse_error`
+  - `fieldwork:paper:{arxiv_id}:status` — `downloaded | parsed | done | failed`
+  - `fieldwork:paper:{arxiv_id}:meta` — harvest fields (incl. `abstract`) plus `parsed_path`, `parsed_at`,
+    `parse_chars`, `parse_charts`, `parse_pages`, `parse_error`, `embedded_at`, `embedding_model`,
+    `points_text`, `points_abstract`, `points_chart`, `embed_error`
   - `fieldwork:dig:current`
   - `fieldwork:dig:stats`
 
@@ -117,7 +149,7 @@ GitHub Actions workflow: `.github/workflows/ci.yml`
 - Runs `python -m compileall python/marker_service` for marker service syntax validation.
 
 ## Environment Variables
-Use `.env.example` as the base runtime config. Parse-related:
+Use `.env.example` as the base runtime config. Parse and embed settings:
 
 | Variable | Default | Purpose |
 |---|---|---|
@@ -127,3 +159,13 @@ Use `.env.example` as the base runtime config. Parse-related:
 | `MARKER_PDF_ROOT` | (unset) | PDF dir as the Marker container sees it (`/data/pdfs`) |
 | `PDF_CACHE_DIR` | `./data/pdfs` | PDF dir on the host |
 | `PARSED_DIR` | `./data/parsed` | Parse result JSON output |
+| `OPENROUTER_API_KEY` | (unset) | Required for the embed phase |
+| `OPENROUTER_BASE_URL` | `https://openrouter.ai/api/v1` | OpenRouter API base |
+| `EMBEDDING_MODEL` | `google/gemini-embedding-2` | OpenRouter embedding model slug |
+| `EMBEDDING_DIMENSIONS` | `3072` | Vector size (MRL: 768/1536/3072); must match the collection |
+| `EMBED_BATCH_SIZE` | `16` | Text inputs per embeddings request |
+| `CHUNK_TOKENS` / `CHUNK_OVERLAP_TOKENS` | `512` / `64` | Chunk window (estimated tokens) |
+| `MAX_CHARTS_PER_PAPER` | `40` | Cap on chart points per paper |
+| `PIPELINE_WORKERS` | `3` | Papers embedded concurrently |
+| `QDRANT_COLLECTION` | `fieldwork` | Target collection |
+| `QDRANT_API_KEY` | (unset) | Sent as `api-key` header when set |

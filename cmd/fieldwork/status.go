@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"fieldwork/config"
+	"fieldwork/internal/qdrant"
 
 	redis "github.com/redis/go-redis/v9"
 	"github.com/spf13/cobra"
@@ -38,13 +39,15 @@ func newStatusCommand(cfg *config.Config) *cobra.Command {
 			fmt.Fprintf(out, "  PDF_CACHE_DIR: %s\n", cfg.PDFCacheDir)
 			fmt.Fprintf(out, "  PARSED_DIR: %s\n", cfg.ParsedDir)
 			fmt.Fprintf(out, "  MARKER_PDF_ROOT: %s\n", valueOrUnset(cfg.MarkerPDFRoot))
-			fmt.Fprintf(out, "  GEMINI_API_KEY: %s\n", keyStatus(cfg.GeminiAPIKey))
+			fmt.Fprintf(out, "  OPENROUTER_API_KEY: %s\n", keyStatus(cfg.OpenRouterAPIKey))
+			fmt.Fprintf(out, "  EMBEDDING_MODEL: %s (%d dims)\n", cfg.EmbeddingModel, cfg.EmbeddingDimensions)
+			fmt.Fprintf(out, "  QDRANT_COLLECTION: %s\n", cfg.QdrantCollection)
 			fmt.Fprintln(out, "")
 			fmt.Fprintln(out, "Service health")
 
 			results := []healthResult{
 				healthMarker(strings.TrimRight(cfg.MarkerServiceURL, "/") + "/health"),
-				healthHTTP("qdrant", strings.TrimRight(cfg.QdrantURL, "/")+"/collections", 10*time.Second),
+				healthQdrant(cfg),
 				healthRedis(cfg.RedisURL),
 			}
 
@@ -128,6 +131,23 @@ func healthMarker(url string) healthResult {
 		// loading/idle: service is up; models load on first use. Not a failure.
 		return healthResult{Name: "marker", Status: "healthy", Details: fmt.Sprintf("up, models %s (v%s)", body.MarkerState, body.MarkerVersion)}
 	}
+}
+
+// healthQdrant checks reachability and reports the fieldwork collection's
+// point count (or that it will be created on first embed).
+func healthQdrant(cfg *config.Config) healthResult {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	qc := qdrant.New(cfg.QdrantURL, cfg.QdrantAPIKey, cfg.QdrantCollection)
+	n, err := qc.Count(ctx, "")
+	if err == nil {
+		return healthResult{Name: "qdrant", Status: "healthy", Details: fmt.Sprintf("collection %q: %d points", cfg.QdrantCollection, n)}
+	}
+	r := healthHTTP("qdrant", strings.TrimRight(cfg.QdrantURL, "/")+"/collections", 10*time.Second)
+	if r.Status == "healthy" {
+		r.Details = fmt.Sprintf("up; collection %q not created yet (first embed creates it)", cfg.QdrantCollection)
+	}
+	return r
 }
 
 func healthRedis(redisURL string) healthResult {

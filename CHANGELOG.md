@@ -4,6 +4,22 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+### Added (ingestion)
+
+- `dig --phase embed`: chunks parsed papers, embeds them with `google/gemini-embedding-2` via OpenRouter, and upserts into Qdrant; `full` now runs harvest, parse, embed.
+- `internal/chunker`: section-aware chunking (~512 tokens, 64 overlap), skips References/Acknowledgments, captures LaTeX per chunk.
+- `internal/embedder`: OpenRouter `/embeddings` client with batching, 429/5xx retries honouring `Retry-After`, dimension checks, L2 normalization, usage/cost tracking, multimodal (text + image) inputs, and Gemini Embedding 2 query/document formatting.
+- `internal/qdrant`: REST client that bootstraps the collection with `text`/`abstract`/`chart` named vectors and payload indexes, verifies dims on existing collections, upserts in batches, deletes by paper.
+- `internal/ingest`: per-paper orchestration with deterministic point IDs and embed-then-swap replacement; integration test against live Qdrant (`make test-qdrant`).
+- Concurrent embed workers (`--workers`, `PIPELINE_WORKERS`); status `done`; meta `embedded_at`, `points_*`, `embed_error`.
+- Harvester now stores the paper abstract in Redis meta.
+- `fieldwork status` shows OpenRouter key, embedding model, and collection point count.
+
+### Changed (ingestion)
+
+- Replaced `GEMINI_API_KEY` / `GEMINI_EMBEDDING_MODEL` / `GEMINI_EMBEDDING_DIMENSIONS` with `OPENROUTER_API_KEY`, `OPENROUTER_BASE_URL`, `EMBEDDING_MODEL`, `EMBEDDING_DIMENSIONS`, plus `EMBED_BATCH_SIZE`, `CHUNK_TOKENS`, `CHUNK_OVERLAP_TOKENS`, `MAX_CHARTS_PER_PAPER`, `QDRANT_API_KEY`.
+- `go mod tidy`: dropped unused dependencies (genai SDK, Qdrant gRPC client, bubbletea, etc.).
+
 ### Fixed
 
 - Added `six` to marker service requirements; marker-pdf 1.10 imports it without declaring it, so models never loaded.

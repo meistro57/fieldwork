@@ -140,13 +140,13 @@ fieldwork:dig:stats                  → hash: total, downloaded, parsed, embedd
 
 ---
 
-### MILESTONE 3 — Gemini Embedding Layer
+### MILESTONE 3 — Gemini Embedding Layer ✅ (via OpenRouter)
 **Goal:** Encode text chunks and chart+context pairs into 3072-dimension vectors.
 
 **Deliverables:**
-- `internal/embedder/gemini.go`
-  - Google Gemini Embedding 2 client (`text-embedding-004` or `gemini-embedding-exp-03-07`)
-  - `EmbedText(text string, taskType string) ([]float32, error)` — task types: `RETRIEVAL_DOCUMENT`, `RETRIEVAL_QUERY`
+- `internal/embedder/openrouter.go` ✅ implemented
+  - `google/gemini-embedding-2` via OpenRouter `/embeddings` (OpenAI-compatible, multimodal)
+  - Gemini Embedding 2 takes no task type: documents `title: {t} | text: {c}`, queries `task: search result | query: {q}`
   - `EmbedImage(imageB64 string, contextBefore string, contextAfter string) ([]float32, error)` — interleaved multimodal payload
   - `EmbedBatch(inputs []EmbedInput) ([][]float32, error)` — batched for efficiency
   - Respects Gemini API rate limits with exponential backoff
@@ -169,7 +169,7 @@ fieldwork:dig:stats                  → hash: total, downloaded, parsed, embedd
 
 ---
 
-### MILESTONE 4 — Qdrant Ingestion
+### MILESTONE 4 — Qdrant Ingestion ✅ (REST client, `dig --phase embed`)
 **Goal:** Upsert all vectors and payloads into the `fieldwork` Qdrant collection with named vector support.
 
 **Deliverables:**
@@ -346,9 +346,9 @@ ARXIV_PAPER_LIMIT=50
 ARXIV_RATE_LIMIT_SECONDS=3
 
 # Gemini
-GEMINI_API_KEY=
-GEMINI_EMBEDDING_MODEL=text-embedding-004
-GEMINI_EMBEDDING_DIMENSIONS=3072
+OPENROUTER_API_KEY=
+EMBEDDING_MODEL=google/gemini-embedding-2
+EMBEDDING_DIMENSIONS=3072
 
 # Marker Service
 MARKER_SERVICE_URL=http://localhost:8000

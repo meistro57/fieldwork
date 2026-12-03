@@ -113,6 +113,7 @@ func (s *RedisStore) SetMeta(ctx context.Context, id string, paper arxiv.Paper) 
 		"categories":   strings.Join(paper.Categories, ","),
 		"submitted_at": paper.SubmittedAt.UTC().Format(time.RFC3339),
 		"pdf_url":      paper.PDFURL,
+		"abstract":     paper.Abstract,
 	}
 
 	return s.client.HSet(ctx, metaKey(id), values).Err()
@@ -164,6 +165,7 @@ func (s *RedisStore) GetMeta(ctx context.Context, id string) (arxiv.Paper, error
 		Categories:  splitNonEmpty(values["categories"], ","),
 		SubmittedAt: submittedAt,
 		PDFURL:      strings.TrimSpace(values["pdf_url"]),
+		Abstract:    strings.TrimSpace(values["abstract"]),
 	}
 
 	return paper, nil
