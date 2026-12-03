@@ -31,6 +31,7 @@ func newDigCommand(cfg *config.Config) *cobra.Command {
 	var (
 		phase    string
 		category string
+		arxivIDs string
 		limit    int
 		force    bool
 		workers  int
@@ -52,6 +53,15 @@ Status flow: downloaded -> parsed -> done (failed = parse failure).
 Without --force, each phase only takes papers in its input status.
 With --force, parse also re-runs parsed/failed papers and embed also re-runs done papers.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if category != "" && arxivIDs != "" {
+				return fmt.Errorf("--category and --arxiv-id are mutually exclusive (targeted ingestion uses explicit IDs, not a category filter)")
+			}
+			ids, err := splitIDs(arxivIDs)
+			if err != nil {
+				return err
+			}
+			target := idSet(ids)
+
 			switch phase {
 			case "harvest", "parse", "embed", "full":
 			default:
@@ -70,12 +80,18 @@ With --force, parse also re-runs parsed/failed papers and embed also re-runs don
 			defer func() { _ = redisStore.SetDigStats(context.Background(), stats) }()
 
 			if phase == "harvest" || phase == "full" {
-				if err := runHarvest(ctx, out, cfg, redisStore, category, limit, stats); err != nil {
-					return err
+				if len(ids) > 0 {
+					if err := runHarvestByIDs(ctx, out, cfg, redisStore, ids, stats); err != nil {
+						return err
+					}
+				} else {
+					if err := runHarvest(ctx, out, cfg, redisStore, category, limit, stats); err != nil {
+						return err
+					}
 				}
 			}
 			if phase == "parse" || phase == "full" {
-				if err := runParse(ctx, out, cfg, redisStore, force, stats); err != nil {
+				if err := runParse(ctx, out, cfg, redisStore, force, target, stats); err != nil {
 					return err
 				}
 			}
@@ -87,7 +103,7 @@ With --force, parse also re-runs parsed/failed papers and embed also re-runs don
 				if workers <= 0 {
 					workers = cfg.PipelineWorkers
 				}
-				if err := runEmbed(ctx, out, cfg, redisStore, force, workers, stats); err != nil {
+				if err := runEmbed(ctx, out, cfg, redisStore, force, workers, target, stats); err != nil {
 					return err
 				}
 			}
@@ -96,8 +112,9 @@ With --force, parse also re-runs parsed/failed papers and embed also re-runs don
 	}
 
 	cmd.Flags().StringVar(&phase, "phase", "full", "pipeline phase: harvest | parse | embed | full")
-	cmd.Flags().StringVar(&category, "category", "", "override arXiv category filter (harvest)")
-	cmd.Flags().IntVar(&limit, "limit", cfg.ArxivPaperLimit, "maximum papers to harvest")
+	cmd.Flags().StringVar(&category, "category", "", "override arXiv category filter (harvest; ignored with --arxiv-id)")
+	cmd.Flags().StringVar(&arxivIDs, "arxiv-id", "", "comma-separated arXiv IDs for targeted ingestion (e.g. 2401.12345,hep-th/0002034v2); mutually exclusive with --category")
+	cmd.Flags().IntVar(&limit, "limit", cfg.ArxivPaperLimit, "maximum papers to harvest (RSS/category only)")
 	cmd.Flags().BoolVar(&force, "force", false, "re-run papers already past this phase")
 	cmd.Flags().IntVar(&workers, "workers", 0, "concurrent papers during embed (default PIPELINE_WORKERS)")
 
@@ -122,9 +139,25 @@ func runHarvest(ctx context.Context, out io.Writer, cfg *config.Config, s *store
 	return nil
 }
 
+// runHarvestByIDs performs targeted ingestion: fetch exactly the requested
+// arXiv IDs (via the arXiv API) and download their PDFs, leaving RSS/category
+// feeds untouched. This is the only harvest path that runs when --arxiv-id is
+// supplied, so the downstream parse/embed phases only ever see these papers.
+func runHarvestByIDs(ctx context.Context, out io.Writer, cfg *config.Config, s *store.RedisStore, ids []string, stats map[string]any) error {
+	h := harvester.New(arxiv.NewClient(nil, nil), s, cfg.PDFCacheDir, time.Duration(cfg.ArxivRateLimitSeconds)*time.Second)
+	r, err := h.HarvestByIDs(ctx, ids)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "harvest (targeted ids=%d): total=%d downloaded=%d skipped=%d failed=%d\n", len(ids), r.Total, r.Downloaded, r.Skipped, r.Failed)
+	stats["total"], stats["downloaded"] = r.Total, r.Downloaded
+	addInt(stats, "failed", r.Failed)
+	return nil
+}
+
 // -------------------------------------------------------------------- parse
 
-func runParse(ctx context.Context, out io.Writer, cfg *config.Config, s *store.RedisStore, force bool, stats map[string]any) error {
+func runParse(ctx context.Context, out io.Writer, cfg *config.Config, s *store.RedisStore, force bool, target map[string]bool, stats map[string]any) error {
 	statuses := []string{"downloaded"}
 	if force {
 		statuses = append(statuses, "parsed", "failed")
@@ -133,6 +166,7 @@ func runParse(ctx context.Context, out io.Writer, cfg *config.Config, s *store.R
 	if err != nil {
 		return err
 	}
+	ids = filterIDs(ids, target)
 	if len(ids) == 0 {
 		fmt.Fprintln(out, "parse: nothing to do (no papers with status downloaded; --force re-parses)")
 		return nil
@@ -156,12 +190,12 @@ func runParse(ctx context.Context, out io.Writer, cfg *config.Config, s *store.R
 			fmt.Fprintf(out, "%s  FAILED  %s\n", prefix, reason)
 		}
 
-		if _, err := os.Stat(filepath.Join(cfg.PDFCacheDir, id+".pdf")); err != nil {
+		if _, err := os.Stat(filepath.Join(cfg.PDFCacheDir, arxiv.FileName(id)+".pdf")); err != nil {
 			fail("pdf missing from " + cfg.PDFCacheDir)
 			continue
 		}
 		started := time.Now()
-		result, err := client.Parse(ctx, filepath.ToSlash(filepath.Join(markerRoot, id+".pdf")))
+		result, err := client.Parse(ctx, filepath.ToSlash(filepath.Join(markerRoot, arxiv.FileName(id)+".pdf")))
 		if err != nil {
 			fail(err.Error())
 			continue
@@ -196,7 +230,7 @@ func runParse(ctx context.Context, out io.Writer, cfg *config.Config, s *store.R
 
 // -------------------------------------------------------------------- embed
 
-func runEmbed(ctx context.Context, out io.Writer, cfg *config.Config, s *store.RedisStore, force bool, workers int, stats map[string]any) error {
+func runEmbed(ctx context.Context, out io.Writer, cfg *config.Config, s *store.RedisStore, force bool, workers int, target map[string]bool, stats map[string]any) error {
 	if cfg.OpenRouterAPIKey == "" {
 		return fmt.Errorf("embed needs OPENROUTER_API_KEY (get one at https://openrouter.ai/keys)")
 	}
@@ -208,6 +242,7 @@ func runEmbed(ctx context.Context, out io.Writer, cfg *config.Config, s *store.R
 	if err != nil {
 		return err
 	}
+	ids = filterIDs(ids, target)
 	if len(ids) == 0 {
 		fmt.Fprintln(out, "embed: nothing to do (no papers with status parsed; --force re-embeds done papers)")
 		return nil
@@ -424,6 +459,56 @@ func stripVersion(id string) string {
 }
 
 // ------------------------------------------------------------------ helpers
+
+// splitIDs parses a comma-separated --arxiv-id value into cleaned, ordered
+// IDs. Returns an error if any element is empty or whitespace-only.
+func splitIDs(raw string) ([]string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, nil
+	}
+	parts := strings.Split(trimmed, ",")
+	ids := make([]string, 0, len(parts))
+	for _, p := range parts {
+		id := strings.TrimSpace(p)
+		if id == "" {
+			return nil, fmt.Errorf("--arxiv-id contains an empty element: %q", raw)
+		}
+		ids = append(ids, id)
+	}
+	return ids, nil
+}
+
+// idSet builds a presence map for a set of IDs (nil when there is no target).
+func idSet(ids []string) map[string]bool {
+	if len(ids) == 0 {
+		return nil
+	}
+	// Normalise to lowercase so a later parse/embed --arxiv-id run matches
+	// regardless of the casing used at harvest time (canonicalID in the
+	// harvester is also case-insensitive). Version suffixes are intentionally
+	// NOT stripped here: both sides carry the same stored spelling.
+	m := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		m[strings.ToLower(strings.TrimSpace(id))] = true
+	}
+	return m
+}
+
+// filterIDs restricts ids to the target set (nil target = no restriction) so
+// that targeted ingestion never reaches the broader queued corpus.
+func filterIDs(ids []string, target map[string]bool) []string {
+	if target == nil {
+		return ids
+	}
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if target[strings.ToLower(strings.TrimSpace(id))] {
+			out = append(out, id)
+		}
+	}
+	return out
+}
 
 func idsWithStatus(ctx context.Context, s *store.RedisStore, statuses ...string) ([]string, error) {
 	seen := map[string]bool{}

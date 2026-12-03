@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -357,18 +356,29 @@ func extractArxivID(raw string) string {
 		return ""
 	}
 
-	parsed, err := url.Parse(trimmed)
-	if err == nil {
-		id := path.Base(parsed.Path)
-		if id != "" && id != "/" {
-			return id
+	rest := trimmed
+	if parsed, err := url.Parse(trimmed); err == nil && parsed.Path != "" {
+		// Strip known arXiv routes so the ID, not the route, is recovered:
+		//   /abs/hep-th/0002034v2 -> hep-th/0002034v2
+		//   /pdf/2401.12345v1    -> 2401.12345v1
+		//   /pdf/hep-th/0002034v2.pdf -> hep-th/0002034v2
+		p := parsed.Path
+		for _, route := range []string{"/abs/", "/pdf/"} {
+			if i := strings.Index(p, route); i >= 0 {
+				p = p[i+len(route):]
+				break
+			}
 		}
+		p = strings.TrimPrefix(p, "/")
+		// A trailing .pdf suffix is not part of the ID.
+		p = strings.TrimSuffix(p, ".pdf")
+		rest = p
 	}
 
-	if i := strings.LastIndex(trimmed, "/"); i >= 0 && i+1 < len(trimmed) {
-		return trimmed[i+1:]
-	}
-	return trimmed
+	// A legacy ID like hep-th/0002034v2 carries a category prefix separated by
+	// a slash; keep it so the ID round-trips and doesn't collide across
+	// categories. path.Base would drop the "hep-th/" component.
+	return strings.Trim(rest, "/")
 }
 
 func toPDFURL(rawID string) string {
@@ -377,6 +387,14 @@ func toPDFURL(rawID string) string {
 		return ""
 	}
 	return "https://arxiv.org/pdf/" + id + ".pdf"
+}
+
+// FileName maps an arXiv ID to a flat, filesystem-safe filename fragment
+// (no directory separators). Legacy IDs like hep-th/0002034v2 carry a slash
+// that would otherwise become a nested path; it is replaced so the ID round-
+// trips as a single file while the logical ID stays intact for URLs/Redis.
+func FileName(id string) string {
+	return strings.ReplaceAll(strings.TrimSpace(id), "/", "_")
 }
 
 func collapseWhitespace(s string) string {

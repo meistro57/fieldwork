@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -16,6 +17,13 @@ import (
 
 type PaperSource interface {
 	FetchLatest(ctx context.Context, categories []string, limit int) ([]arxiv.Paper, error)
+}
+
+// PapersByIDsFetcher is satisfied by clients that can look up papers by
+// explicit arXiv ID (e.g. *arxiv.Client.FetchByIDs). Used for targeted
+// single-paper ingestion.
+type PapersByIDsFetcher interface {
+	FetchByIDs(ctx context.Context, ids []string) ([]arxiv.Paper, error)
 }
 
 type Harvester struct {
@@ -46,20 +54,11 @@ func New(paperClient PaperSource, redisStore *store.RedisStore, pdfCacheDir stri
 }
 
 func (h *Harvester) Harvest(ctx context.Context, categories []string, limit int) (*Result, error) {
+	if err := h.validate(); err != nil {
+		return nil, err
+	}
 	if h.PaperClient == nil {
 		return nil, fmt.Errorf("paper client is required")
-	}
-	if h.Store == nil {
-		return nil, fmt.Errorf("redis store is required")
-	}
-	if strings.TrimSpace(h.PDFCacheDir) == "" {
-		return nil, fmt.Errorf("pdf cache dir is required")
-	}
-	if h.RateLimit <= 0 {
-		return nil, fmt.Errorf("rate limit must be greater than zero")
-	}
-	if h.HTTPClient == nil {
-		h.HTTPClient = &http.Client{Timeout: 2 * time.Minute}
 	}
 
 	papers, err := h.PaperClient.FetchLatest(ctx, categories, limit)
@@ -67,6 +66,99 @@ func (h *Harvester) Harvest(ctx context.Context, categories []string, limit int)
 		return nil, fmt.Errorf("fetch latest papers: %w", err)
 	}
 
+	return h.harvestPapers(ctx, "latest", papers)
+}
+
+// HarvestByIDs fetches an explicit set of arXiv IDs and downloads their PDFs,
+// recording the same downloaded status flow as Harvest. Unlike Harvest it does
+// not touch RSS/category feeds, so it is the targeted-ingestion path.
+//
+// Behaviour:
+//   - IDs are trimmed and deduplicated (first occurrence wins, order preserved).
+//   - Missing results are rejected: a requested ID the client does not return
+//     is counted as failed rather than silently accepted. Extra records the
+//     client returns that were not requested are ignored.
+//   - PDFs already present are skipped (resumable), never re-downloaded.
+func (h *Harvester) HarvestByIDs(ctx context.Context, ids []string) (*Result, error) {
+	if err := h.validate(); err != nil {
+		return nil, err
+	}
+	fetcher, ok := h.PaperClient.(PapersByIDsFetcher)
+	if !ok {
+		return nil, fmt.Errorf("paper client does not support ID lookup (FetchByIDs)")
+	}
+
+	normalized := normalizeIDs(ids)
+	if len(normalized) == 0 {
+		return nil, fmt.Errorf("no arXiv IDs provided")
+	}
+
+	papers, err := fetcher.FetchByIDs(ctx, normalized)
+	if err != nil {
+		return nil, fmt.Errorf("fetch papers by IDs: %w", err)
+	}
+
+	// Match returned papers to requested IDs, tolerating version-suffix
+	// differences (e.g. requested 2401.12345, returned 2401.12345v2). Any
+	// requested ID with no match is a not-found; any returned paper matching
+	// no request is ignored.
+	byRequest := make(map[string]string, len(normalized))
+	for _, id := range normalized {
+		byRequest[canonicalID(id)] = id
+	}
+	matched := make([]arxiv.Paper, 0, len(normalized))
+	used := make(map[string]bool)
+	for _, p := range papers {
+		canon := canonicalID(p.ID)
+		if canon == "" {
+			continue
+		}
+		reqID, ok := byRequest[canon]
+		if !ok || used[canon] {
+			continue
+		}
+		used[canon] = true
+		// Normalise the paper's ID back to the requested spelling so the PDF
+		// path and Redis keys match what parse/embed look for.
+		p.ID = reqID
+		matched = append(matched, p)
+	}
+
+	notFound := 0
+	for canon := range byRequest {
+		if !used[canon] {
+			notFound++
+		}
+	}
+
+	res, err := h.harvestPapers(ctx, "targeted", matched)
+	if err != nil {
+		return nil, err
+	}
+	res.Total = len(normalized)
+	res.Failed += notFound
+	return res, nil
+}
+
+func (h *Harvester) validate() error {
+	if h.Store == nil {
+		return fmt.Errorf("redis store is required")
+	}
+	if strings.TrimSpace(h.PDFCacheDir) == "" {
+		return fmt.Errorf("pdf cache dir is required")
+	}
+	if h.RateLimit <= 0 {
+		return fmt.Errorf("rate limit must be greater than zero")
+	}
+	if h.HTTPClient == nil {
+		h.HTTPClient = &http.Client{Timeout: 2 * time.Minute}
+	}
+	return nil
+}
+
+// harvestPapers runs the shared download+status flow for an already-fetched
+// set of papers. kind is a label used only for the dig:stats digest.
+func (h *Harvester) harvestPapers(ctx context.Context, kind string, papers []arxiv.Paper) (*Result, error) {
 	if err := os.MkdirAll(h.PDFCacheDir, 0o755); err != nil {
 		return nil, fmt.Errorf("create PDF cache directory: %w", err)
 	}
@@ -84,7 +176,7 @@ func (h *Harvester) Harvest(ctx context.Context, categories []string, limit int)
 			continue
 		}
 
-		pdfPath := filepath.Join(h.PDFCacheDir, id+".pdf")
+		pdfPath := filepath.Join(h.PDFCacheDir, arxiv.FileName(id)+".pdf")
 		exists, err := fileExists(pdfPath)
 		if err != nil {
 			result.Failed++
@@ -125,9 +217,46 @@ func (h *Harvester) Harvest(ctx context.Context, categories []string, limit int)
 		"embedded":   0,
 		"done":       0,
 		"failed":     result.Failed,
+		"mode":       kind,
 	})
 
 	return result, nil
+}
+
+// normalizeIDs trims whitespace, drops empties, and deduplicates (first
+// occurrence wins, order preserved). Dedup is on the canonical (version-
+// stripped, lowercase) form so that "2401.12345" and "2401.12345v3" collapse
+// to one request instead of double-counting the same paper.
+func normalizeIDs(ids []string) []string {
+	seen := make(map[string]bool, len(ids))
+	out := make([]string, 0, len(ids))
+	for _, raw := range ids {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		canon := canonicalID(id)
+		if canon == "" || seen[canon] {
+			continue
+		}
+		seen[canon] = true
+		out = append(out, id)
+	}
+	return out
+}
+
+// canonicalID maps an arXiv ID to a comparable canonical form: lowercased,
+// version suffix stripped, so that 2401.12345 and 2401.12345v2 (and legacy
+// hep-th/0002034 vs hep-th/0002034v2) match one another.
+func canonicalID(id string) string {
+	s := strings.ToLower(strings.TrimSpace(id))
+	// Legacy IDs look like hep-th/0002034v2; modern like 2401.12345v2.
+	if i := strings.LastIndex(s, "v"); i > 0 && i < len(s)-1 {
+		if _, err := strconv.Atoi(s[i+1:]); err == nil {
+			s = s[:i]
+		}
+	}
+	return s
 }
 
 func (h *Harvester) waitForRateLimit(ctx context.Context) error {
