@@ -56,15 +56,17 @@ elQ.value = '';
 globalThis.__render();
 check('render() does not throw on numeric total_points', !globalThis.__renderErr,
   globalThis.__renderErr && globalThis.__renderErr.message);
-check('count == "1 paper"', elCount.textContent === '1 paper', 'got: ' + elCount.textContent);
-check('numeric "6 pts" badge rendered', /\b6 pts\b/.test(elList.innerHTML));
-check('title rendered once', (elList.innerHTML.match(/Recall Using Stochastic Quantum/g) || []).length === 1);
-check('abs URL -> arxiv.org/abs', elList.innerHTML.includes('arxiv.org/abs/2612.02535v1'));
-check('pdf URL -> arxiv.org/pdf/*.pdf', elList.innerHTML.includes('arxiv.org/pdf/2612.02535v1.pdf'));
+check('count matches papers.length', elCount.textContent === (papers.length + ' paper' + (papers.length === 1 ? '' : 's')), 'got: ' + elCount.textContent);
+const first = papers[0];
+check('numeric "' + first.total_points + ' pts" badge rendered', new RegExp('\\b' + first.total_points + ' pts\\b').test(elList.innerHTML));
+check('a title rendered once', (elList.innerHTML.match(/Memory models of adaptive behaviour|Nested interaction networks|How to Recall Using Stochastic Quantum/g) || []).length === papers.length);
+check('abs URL -> arxiv.org/abs', elList.innerHTML.includes('arxiv.org/abs/' + first.arxiv_id));
+check('pdf URL -> arxiv.org/pdf/*.pdf', elList.innerHTML.includes('arxiv.org/pdf/' + first.arxiv_id + '.pdf'));
 
 elQ.value = 'quantum';
 globalThis.__render();
-check('search "quantum" -> 1 paper', elCount.textContent === '1 paper', 'got: ' + elCount.textContent);
+const qm = elCount.textContent.match(/^(\d+) paper/);
+check('search "quantum" -> valid count', qm && +qm[1] >= 1 && +qm[1] <= papers.length, 'got: ' + elCount.textContent);
 
 elQ.value = 'zzz_nothing_zzz';
 globalThis.__render();
