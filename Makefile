@@ -46,6 +46,7 @@ status:
 test:
 	go test ./...
 	python3 -m compileall -q python/marker_service
+	node scripts/test_render.mjs
 
 # Integration test against a live Qdrant (uses a throwaway collection)
 test-qdrant:
