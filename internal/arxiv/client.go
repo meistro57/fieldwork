@@ -359,16 +359,29 @@ func extractArxivID(raw string) string {
 
 	parsed, err := url.Parse(trimmed)
 	if err == nil {
+		// Preserve the legacy category prefix for old-style IDs such as
+		// http://arxiv.org/abs/hep-th/0002034v2 -> hep-th/0002034v2. path.Base
+		// would drop the "hep-th/" component, breaking round-trips and
+		// colliding IDs across categories.
+		if i := strings.Index(parsed.Path, "/abs/"); i >= 0 {
+			if id := strings.TrimPrefix(parsed.Path[i:], "/abs/"); id != "" {
+				return id
+			}
+		}
+		// A raw legacy ID like hep-th/0002034v2 also carries a slash; keep the
+		// full path rather than only its last component.
+		if strings.Contains(parsed.Path, "/") {
+			return strings.Trim(parsed.Path, "/")
+		}
 		id := path.Base(parsed.Path)
 		if id != "" && id != "/" {
 			return id
 		}
 	}
 
-	if i := strings.LastIndex(trimmed, "/"); i >= 0 && i+1 < len(trimmed) {
-		return trimmed[i+1:]
-	}
-	return trimmed
+	// A raw legacy ID like hep-th/0002034v2 (not a URL) must keep its category
+	// prefix too; only strip a trailing slash.
+	return strings.Trim(trimmed, "/")
 }
 
 func toPDFURL(rawID string) string {
@@ -377,6 +390,14 @@ func toPDFURL(rawID string) string {
 		return ""
 	}
 	return "https://arxiv.org/pdf/" + id + ".pdf"
+}
+
+// FileName maps an arXiv ID to a flat, filesystem-safe filename fragment
+// (no directory separators). Legacy IDs like hep-th/0002034v2 carry a slash
+// that would otherwise become a nested path; it is replaced so the ID round-
+// trips as a single file while the logical ID stays intact for URLs/Redis.
+func FileName(id string) string {
+	return strings.ReplaceAll(strings.TrimSpace(id), "/", "_")
 }
 
 func collapseWhitespace(s string) string {

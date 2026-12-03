@@ -54,3 +54,61 @@ func TestStripVersion(t *testing.T) {
 		}
 	}
 }
+
+
+func TestSplitIDs(t *testing.T) {
+	ids, err := splitIDs(" 2401.12345, hep-th/0002034v2 ,2612.02583v1 ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"2401.12345", "hep-th/0002034v2", "2612.02583v1"}
+	if len(ids) != len(want) {
+		t.Fatalf("got %v want %v", ids, want)
+	}
+	for i := range want {
+		if ids[i] != want[i] {
+			t.Fatalf("ids[%d] = %q want %q", i, ids[i], want[i])
+		}
+	}
+
+	// Empty input -> nil, no error.
+	if ids, err := splitIDs("   "); err != nil || ids != nil {
+		t.Fatalf("empty -> (%v, %v), want (nil, nil)", ids, err)
+	}
+
+	// Empty element -> error.
+	if _, err := splitIDs("2401.12345,,2612.02583"); err == nil {
+		t.Fatal("expected error for empty element, got nil")
+	}
+	if _, err := splitIDs("2401.12345, ,2612.02583"); err == nil {
+		t.Fatal("expected error for whitespace element, got nil")
+	}
+}
+
+func TestIDSetAndFilterIDs(t *testing.T) {
+	var nilSet map[string]bool
+	if idSet(nil) != nil {
+		t.Fatal("idSet(nil) should be nil")
+	}
+	if idSet([]string{}) != nil {
+		t.Fatal("idSet(empty) should be nil")
+	}
+
+	target := idSet([]string{" 2401.12345 ", "hep-th/0002034v2"})
+	if len(target) != 2 || !target["2401.12345"] || !target["hep-th/0002034v2"] {
+		t.Fatalf("target = %v", target)
+	}
+
+	all := []string{"2401.12345", "hep-th/0002034v2", "2612.02583v1"}
+
+	// nil target -> no restriction.
+	if got := filterIDs(all, nilSet); len(got) != 3 {
+		t.Fatalf("nil target filtered: %v", got)
+	}
+
+	// targeted -> only the two requested IDs survive.
+	got := filterIDs(all, target)
+	if len(got) != 2 || got[0] != "2401.12345" || got[1] != "hep-th/0002034v2" {
+		t.Fatalf("filtered = %v, want only requested IDs", got)
+	}
+}
