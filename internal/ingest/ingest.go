@@ -1,0 +1,290 @@
+// Package ingest turns one parsed paper into Qdrant points:
+//
+//	text      one point per markdown chunk          (named vector "text")
+//	abstract  one point for the abstract            (named vector "abstract")
+//	chart     one point per figure: image + caption
+//	          + surrounding text, embedded jointly  (named vector "chart")
+//
+// A paper's old points are deleted before the new ones are written, so
+// re-ingesting after a re-parse never leaves stale chunks behind.
+package ingest
+
+import (
+	"context"
+	"fmt"
+	"regexp"
+	"strings"
+	"time"
+
+	"fieldwork/internal/arxiv"
+	"fieldwork/internal/chunker"
+	"fieldwork/internal/embedder"
+	"fieldwork/internal/marker"
+	"fieldwork/internal/parsed"
+	"fieldwork/internal/qdrant"
+)
+
+// Embedder is satisfied by *embedder.Client.
+type Embedder interface {
+	EmbedTexts(ctx context.Context, texts []string) ([][]float32, error)
+	EmbedMultimodal(ctx context.Context, inputs [][]embedder.Part) ([][]float32, error)
+}
+
+// VectorStore is satisfied by *qdrant.Client.
+type VectorStore interface {
+	DeletePaper(ctx context.Context, arxivID string) error
+	Upsert(ctx context.Context, points []qdrant.Point) error
+}
+
+// Options tune what gets embedded.
+type Options struct {
+	Chunk     chunker.Options
+	MaxCharts int
+	// MinChartB64 skips tiny images (logos, glyphs, rule lines). Base64 length.
+	MinChartB64 int
+}
+
+// Result summarizes one paper's ingest.
+type Result struct {
+	TextPoints     int
+	AbstractPoints int
+	ChartPoints    int
+	ChartsSkipped  int
+	Duration       time.Duration
+}
+
+// Total points written.
+func (r Result) Total() int { return r.TextPoints + r.AbstractPoints + r.ChartPoints }
+
+// Ingester wires the pieces together.
+type Ingester struct {
+	Embedder Embedder
+	Store    VectorStore
+	Model    string
+	Opts     Options
+}
+
+// Paper ingests one parsed paper. meta supplies title/authors/abstract from
+// the harvest; doc is the saved Marker parse.
+func (in *Ingester) Paper(ctx context.Context, meta arxiv.Paper, doc *parsed.Document) (Result, error) {
+	started := time.Now()
+	var res Result
+	if doc == nil || doc.Result == nil {
+		return res, fmt.Errorf("no parse result")
+	}
+	id := doc.ID
+	md := doc.Result.Markdown
+	title := firstNonEmpty(meta.Title, doc.Result.Title, id)
+	base := basePayload(id, title, meta)
+	base["embedding_model"] = in.Model
+
+	var points []qdrant.Point
+
+	// ---- text chunks
+	chunks := chunker.Split(md, in.Opts.Chunk)
+	if len(chunks) > 0 {
+		inputs := make([]string, len(chunks))
+		for i, c := range chunks {
+			inputs[i] = embedder.FormatDocument(title, c.Section+"\n\n"+c.Text)
+		}
+		vecs, err := in.Embedder.EmbedTexts(ctx, inputs)
+		if err != nil {
+			return res, fmt.Errorf("embed text chunks: %w", err)
+		}
+		for i, c := range chunks {
+			p := clone(base)
+			p["point_type"] = "text_chunk"
+			p["section"] = c.Section
+			p["chunk_index"] = c.Index
+			p["chunk_text"] = c.Text
+			p["latex_blocks"] = nonNil(c.LatexBlocks)
+			p["token_count"] = c.TokenCount
+			points = append(points, qdrant.Point{
+				ID:      qdrant.PointID(id, "text", fmt.Sprint(c.Index)),
+				Vector:  map[string][]float32{qdrant.VectorText: vecs[i]},
+				Payload: p,
+			})
+		}
+		res.TextPoints = len(chunks)
+	}
+
+	// ---- abstract
+	abstract := CleanAbstract(meta.Abstract)
+	if abstract == "" {
+		abstract = AbstractFromMarkdown(md)
+	}
+	if abstract != "" {
+		vecs, err := in.Embedder.EmbedTexts(ctx, []string{embedder.FormatDocument(title, abstract)})
+		if err != nil {
+			return res, fmt.Errorf("embed abstract: %w", err)
+		}
+		p := clone(base)
+		p["point_type"] = "abstract"
+		p["abstract"] = abstract
+		points = append(points, qdrant.Point{
+			ID:      qdrant.PointID(id, "abstract"),
+			Vector:  map[string][]float32{qdrant.VectorAbstract: vecs[0]},
+			Payload: p,
+		})
+		res.AbstractPoints = 1
+	}
+
+	// ---- charts: image + caption + context as one joint embedding
+	type chartIn struct {
+		idx                       int
+		name, caption, ctxB, ctxA string
+	}
+	var charts []chartIn
+	var mm [][]embedder.Part
+	for _, ch := range doc.Result.Charts {
+		if len(ch.ImageB64) < in.Opts.MinChartB64 || (in.Opts.MaxCharts > 0 && len(charts) >= in.Opts.MaxCharts) {
+			res.ChartsSkipped++
+			continue
+		}
+		mm = append(mm, []embedder.Part{embedder.TextPart(ChartText(title, ch)), embedder.ImagePNGPart(ch.ImageB64)})
+		charts = append(charts, chartIn{ch.Index, ch.Name, ch.Caption, ch.ContextBefore, ch.ContextAfter})
+	}
+	if len(mm) > 0 {
+		vecs, err := in.Embedder.EmbedMultimodal(ctx, mm)
+		if err != nil {
+			return res, fmt.Errorf("embed charts: %w", err)
+		}
+		for i, c := range charts {
+			p := clone(base)
+			p["point_type"] = "chart"
+			p["chart_index"] = c.idx
+			p["chart_name"] = c.name
+			p["caption"] = c.caption
+			p["context_before"] = c.ctxB
+			p["context_after"] = c.ctxA
+			p["parsed_path"] = doc.ID + ".json"
+			points = append(points, qdrant.Point{
+				ID:      qdrant.PointID(id, "chart", fmt.Sprint(c.idx)),
+				Vector:  map[string][]float32{qdrant.VectorChart: vecs[i]},
+				Payload: p,
+			})
+		}
+		res.ChartPoints = len(charts)
+	}
+
+	if len(points) == 0 {
+		return res, fmt.Errorf("nothing to embed (empty markdown, no abstract, no charts)")
+	}
+
+	// Embed everything first, then swap: a failed embed never wipes the
+	// paper's existing points.
+	if err := in.Store.DeletePaper(ctx, id); err != nil {
+		return res, fmt.Errorf("clear old points: %w", err)
+	}
+	if err := in.Store.Upsert(ctx, points); err != nil {
+		return res, fmt.Errorf("upsert: %w", err)
+	}
+	res.Duration = time.Since(started)
+	return res, nil
+}
+
+func basePayload(id, title string, meta arxiv.Paper) map[string]any {
+	p := map[string]any{
+		"arxiv_id":    id,
+		"title":       title,
+		"authors":     nonNil(meta.Authors),
+		"categories":  nonNil(meta.Categories),
+		"pdf_url":     firstNonEmpty(meta.PDFURL, "https://arxiv.org/pdf/"+id),
+		"ingested_at": time.Now().UTC().Format(time.RFC3339),
+	}
+	if !meta.SubmittedAt.IsZero() {
+		p["submitted_at"] = meta.SubmittedAt.UTC().Format(time.RFC3339)
+	}
+	return p
+}
+
+// ChartText is the text half of a chart's joint embedding: caption plus the
+// markdown around the figure, in document format.
+func ChartText(title string, ch marker.Chart) string {
+	desc := strings.TrimSpace(strings.Join(nonEmpty(ch.Caption, ch.ContextBefore, ch.ContextAfter), "\n\n"))
+	return embedder.FormatDocument(title, firstNonEmpty(desc, "figure"))
+}
+
+var (
+	rssAbstractRe = regexp.MustCompile(`(?is)^.*?\babstract:\s*`)
+	spanRe        = regexp.MustCompile(`</?span[^>]*>`)
+	headerLineRe  = regexp.MustCompile(`(?m)^#{1,6}\s+(.*)$`)
+)
+
+// CleanAbstract strips the "arXiv:... Announce Type: new Abstract:" preamble
+// the arXiv RSS description carries.
+func CleanAbstract(s string) string {
+	s = strings.TrimSpace(s)
+	if strings.Contains(strings.ToLower(s), "abstract:") {
+		s = rssAbstractRe.ReplaceAllString(s, "")
+	}
+	return strings.TrimSpace(s)
+}
+
+// AbstractFromMarkdown pulls the Abstract section, or failing that an
+// "Abstract." lead paragraph, from Marker output.
+func AbstractFromMarkdown(md string) string {
+	locs := headerLineRe.FindAllStringSubmatchIndex(md, -1)
+	for i, loc := range locs {
+		name := strings.ToLower(strings.Trim(spanRe.ReplaceAllString(md[loc[2]:loc[3]], ""), "*_ "))
+		if strings.HasPrefix(name, "abstract") {
+			end := len(md)
+			if i+1 < len(locs) {
+				end = locs[i+1][0]
+			}
+			return truncate(strings.TrimSpace(md[loc[1]:end]), 4000)
+		}
+	}
+	lower := strings.ToLower(md)
+	for _, marker := range []string{"**abstract**", "abstract.", "abstract:", "abstract—"} {
+		if i := strings.Index(lower, marker); i >= 0 && i < 6000 {
+			rest := strings.TrimSpace(md[i+len(marker):])
+			if j := strings.Index(rest, "\n\n"); j > 200 {
+				rest = rest[:j]
+			}
+			return truncate(strings.Trim(rest, "*_.:— \n"), 4000)
+		}
+	}
+	return ""
+}
+
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n]
+}
+
+func clone(m map[string]any) map[string]any {
+	out := make(map[string]any, len(m)+8)
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
+}
+
+func nonNil(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+	return s
+}
+
+func nonEmpty(xs ...string) []string {
+	var out []string
+	for _, x := range xs {
+		if strings.TrimSpace(x) != "" {
+			out = append(out, strings.TrimSpace(x))
+		}
+	}
+	return out
+}
+
+func firstNonEmpty(xs ...string) string {
+	for _, x := range xs {
+		if strings.TrimSpace(x) != "" {
+			return strings.TrimSpace(x)
+		}
+	}
+	return ""
+}

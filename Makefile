@@ -1,6 +1,10 @@
 BINARY=bin/fieldwork
 
-.PHONY: build service service-gpu service-infra logs dig parse query status test clean
+.PHONY: env build service service-gpu service-infra logs dig parse embed query status verify test test-qdrant clean
+
+# Create .env from .env.example, or update it in place keeping your values
+env:
+	@bash scripts/sync-env.sh
 
 build:
 	mkdir -p bin
@@ -26,6 +30,13 @@ dig:
 parse:
 	go run ./cmd/fieldwork dig --phase parse $(ARGS)
 
+embed:
+	go run ./cmd/fieldwork dig --phase embed $(ARGS)
+
+# Retrieval + multimodal sanity check against the live collection (costs cents)
+verify:
+	go run ./cmd/fieldwork verify $(ARGS)
+
 query:
 	go run ./cmd/fieldwork query "$(QUERY)" $(ARGS)
 
@@ -35,6 +46,10 @@ status:
 test:
 	go test ./...
 	python3 -m compileall -q python/marker_service
+
+# Integration test against a live Qdrant (uses a throwaway collection)
+test-qdrant:
+	QDRANT_IT_URL=$${QDRANT_URL:-http://localhost:6333} go test ./internal/ingest -run Integration -v
 
 clean:
 	rm -rf bin

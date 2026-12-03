@@ -4,6 +4,26 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+### Added (ingestion)
+
+- `fieldwork verify` / `make verify`: inventory, paper-level retrieval ranks for title→abstract, title→text, abstract→text, title→chart, and a chart-image test (stored vs text-only / image-only / joint re-embeddings, plus image-only search) with a verdict; optional `--query`.
+- Embed phase backfills missing abstracts from the arXiv API (`arxiv.Client.FetchByIDs`, batched `id_list`); fixes papers harvested before abstracts were stored getting no abstract point.
+- Qdrant client: `Search` (named-vector query), `ScrollAll`, `Vectors`.
+- `make env` / `scripts/sync-env.sh`: creates `.env` from the template or updates an existing one in place, keeping current values and custom keys, dropping retired `GEMINI_*` keys, with a timestamped backup. `.env.example` reorganized into commented sections.
+- `dig --phase embed`: chunks parsed papers, embeds them with `google/gemini-embedding-2` via OpenRouter, and upserts into Qdrant; `full` now runs harvest, parse, embed.
+- `internal/chunker`: section-aware chunking (~512 tokens, 64 overlap), skips References/Acknowledgments, captures LaTeX per chunk.
+- `internal/embedder`: OpenRouter `/embeddings` client with batching, 429/5xx retries honouring `Retry-After`, dimension checks, L2 normalization, usage/cost tracking, multimodal (text + image) inputs, and Gemini Embedding 2 query/document formatting.
+- `internal/qdrant`: REST client that bootstraps the collection with `text`/`abstract`/`chart` named vectors and payload indexes, verifies dims on existing collections, upserts in batches, deletes by paper.
+- `internal/ingest`: per-paper orchestration with deterministic point IDs and embed-then-swap replacement; integration test against live Qdrant (`make test-qdrant`).
+- Concurrent embed workers (`--workers`, `PIPELINE_WORKERS`); status `done`; meta `embedded_at`, `points_*`, `embed_error`.
+- Harvester now stores the paper abstract in Redis meta.
+- `fieldwork status` shows OpenRouter key, embedding model, and collection point count.
+
+### Changed (ingestion)
+
+- Replaced `GEMINI_API_KEY` / `GEMINI_EMBEDDING_MODEL` / `GEMINI_EMBEDDING_DIMENSIONS` with `OPENROUTER_API_KEY`, `OPENROUTER_BASE_URL`, `EMBEDDING_MODEL`, `EMBEDDING_DIMENSIONS`, plus `EMBED_BATCH_SIZE`, `CHUNK_TOKENS`, `CHUNK_OVERLAP_TOKENS`, `MAX_CHARTS_PER_PAPER`, `QDRANT_API_KEY`.
+- `go mod tidy`: dropped unused dependencies (genai SDK, Qdrant gRPC client, bubbletea, etc.).
+
 ### Fixed
 
 - Added `six` to marker service requirements; marker-pdf 1.10 imports it without declaring it, so models never loaded.
