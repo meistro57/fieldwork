@@ -3,3 +3,5 @@ uvicorn==0.35.0
 marker-pdf==1.10.0
 pydantic==2.11.7
 Pillow==10.4.0
+# marker-pdf 1.10 imports six (marker/renderers/markdown.py) without declaring it
+six==1.17.0

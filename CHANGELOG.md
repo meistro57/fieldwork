@@ -6,6 +6,7 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
+- Added `six` to marker service requirements; marker-pdf 1.10 imports it without declaring it, so models never loaded.
 - Marker service now uses the marker-pdf 1.x API (`PdfConverter`, `create_model_dict`, `text_from_rendered`). The old `convert_single_pdf` lookup no longer exists in 1.x, so every parse silently returned empty markdown and was marked `parsed`.
 - `/parse` returns 503 when Marker cannot load and 422 when it produces no text, instead of an empty 200 payload.
 - `--force` is now implemented: `dig --phase parse --force` re-parses papers already `parsed` or `failed`.
