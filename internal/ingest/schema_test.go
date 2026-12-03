@@ -127,7 +127,7 @@ func TestChunkErrorStopsBeforeStore(t *testing.T) {
 	if _, isChunk := err.(*ChunkError); !isChunk {
 		t.Fatalf("want *ChunkError, got %v", err)
 	}
-	if len(st.deleted)+len(st.points) != 0 {
+	if len(st.pruned)+len(st.points) != 0 {
 		t.Fatal("store touched after chunk validation failed")
 	}
 }

@@ -139,6 +139,21 @@ func (c *Client) DeletePaper(ctx context.Context, arxivID string) error {
 	return err
 }
 
+// DeletePaperExcept removes a paper's points whose IDs are not in keep. Run
+// after a fully successful Upsert to drop stale points (e.g. chunks that no
+// longer exist after re-chunking) without ever leaving the paper empty.
+func (c *Client) DeletePaperExcept(ctx context.Context, arxivID string, keep []string) error {
+	filter := map[string]any{"must": []any{
+		map[string]any{"key": "arxiv_id", "match": map[string]any{"value": arxivID}},
+	}}
+	if len(keep) > 0 {
+		filter["must_not"] = []any{map[string]any{"has_id": keep}}
+	}
+	_, err := c.call(ctx, http.MethodPost, "/collections/"+c.Collection+"/points/delete?wait=true",
+		map[string]any{"filter": filter}, nil)
+	return err
+}
+
 // Upsert writes points in batches.
 func (c *Client) Upsert(ctx context.Context, points []Point) error {
 	size := c.BatchSize

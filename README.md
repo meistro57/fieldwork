@@ -124,9 +124,10 @@ plus keyword indexes on `arxiv_id`, `point_type`, `categories` and a datetime in
   `title: {paper title} | text: {content}` and queries should be sent as
   `task: search result | query: {question}` (`embedder.FormatQuery`).
 - Vectors are L2-normalized client-side (required if `EMBEDDING_DIMENSIONS` < 3072).
-- Point IDs are deterministic UUIDs (`arxiv_id` + type + index). A paper is fully
-  embedded first, then its old points are deleted and the new ones upserted, so a
-  failed embed never wipes existing data and a re-ingest never leaves stale chunks.
+- Point IDs are deterministic UUIDs (`arxiv_id` + type + index). Replacement order: embed
+  everything, upsert every new point, and only after all batches succeed delete this paper's
+  points that aren't in the new set; then confirm the count. A failed embed or a failed upsert
+  batch never leaves a paper with fewer points than before, and a re-ingest never leaves stale chunks.
 - Images under ~1.5 KB (logos, glyphs) are skipped; at most `MAX_CHARTS_PER_PAPER` per paper.
 - Embed failures leave status `parsed` (retried next run) with the reason in meta `embed_error`.
 - Chunk validation runs before anything is written: indices must be 0..n-1 contiguous, and a
@@ -141,12 +142,18 @@ plus keyword indexes on `arxiv_id`, `point_type`, `categories` and a datetime in
 1. **Inventory and payload audit**: points per type, papers lacking an abstract point, and an
    audit of every point read back through the API: exact chunk fields per point type,
    `submitted_at` present, chunk indices 0..n-1 contiguous per paper.
-2. **Retrieval**: each paper's title and abstract are embedded as queries and searched
+2. **Self-match sanity and retrieval probes**: each paper's title and abstract are searched
    against each named vector (`title -> abstract`, `title -> text`, `abstract -> text`,
-   `title -> chart`). Reports paper-level top-1 / top-3 / MRR against chance.
+   `title -> chart`), with top-1 / top-3 / MRR and the score gap to the next paper. These are
+   self-matches (the query comes from the paper it should find), so they check wiring, not
+   ranking quality. Two probes add signal: a **negative control** (nonsense queries must score
+   below every real title) and a **cross-paper probe** (each abstract searched with its own
+   paper filtered out, showing which other paper it lands on).
 3. **Chart images**: for sample charts (`--charts N`), re-embeds text only, image only, and
-   text+image, compares each with the stored vector, and searches the `chart` vector with the
-   image alone. If the stored vector equals the text-only embedding, images are being ignored.
+   text+image and compares each with the stored vector (`s~txt`, `s~img`, `s~jnt`). The
+   **margin** is image-only vs its own stored chart minus image-only vs the other sampled charts'
+   stored vectors (positive = the image identifies its chart); **rank** is where the image alone
+   ranks its own chart among all charts. If `s~txt` is ~1.0, images are being ignored.
 4. `--query "..."` also prints the top hits per vector for a free-text question.
 
 Costs a few cents. Needs `OPENROUTER_API_KEY`; Redis is optional.

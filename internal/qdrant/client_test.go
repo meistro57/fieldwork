@@ -12,13 +12,14 @@ import (
 )
 
 type fake struct {
-	mu      sync.Mutex
-	exists  bool
-	dims    int
-	created map[string]any
-	indexes []string
-	upserts [][]Point
-	deletes int
+	mu         sync.Mutex
+	exists     bool
+	dims       int
+	created    map[string]any
+	indexes    []string
+	upserts    [][]Point
+	deletes    int
+	lastDelete map[string]any
 }
 
 func (f *fake) handler(t *testing.T) http.Handler {
@@ -54,6 +55,8 @@ func (f *fake) handler(t *testing.T) http.Handler {
 			w.Write([]byte(`{"result":{}}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/collections/fw/points/delete":
 			f.deletes++
+			f.lastDelete = nil
+			json.NewDecoder(r.Body).Decode(&f.lastDelete)
 			w.Write([]byte(`{"result":{}}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/collections/fw/points/count":
 			w.Write([]byte(`{"result":{"count":7}}`))
@@ -115,6 +118,13 @@ func TestUpsertBatchesDeleteCount(t *testing.T) {
 	}
 	if err := c.DeletePaper(context.Background(), "x"); err != nil || f.deletes != 1 {
 		t.Fatalf("delete: %v (%d)", err, f.deletes)
+	}
+	if err := c.DeletePaperExcept(context.Background(), "x", []string{pts[0].ID}); err != nil || f.deletes != 2 {
+		t.Fatalf("delete except: %v (%d)", err, f.deletes)
+	}
+	mf := f.lastDelete["filter"].(map[string]any)
+	if mf["must_not"].([]any)[0].(map[string]any)["has_id"].([]any)[0] != pts[0].ID {
+		t.Fatalf("keep ids not sent as has_id: %v", mf)
 	}
 	if n, err := c.Count(context.Background(), "x"); err != nil || n != 7 {
 		t.Fatalf("count: %d %v", n, err)

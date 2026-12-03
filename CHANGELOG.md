@@ -29,6 +29,9 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
+- Re-ingest no longer deletes a paper's points before writing the new ones: upsert all, then prune points not in the new set, then confirm the count. A mid-upsert failure leaves existing points intact (#8).
+- `verify` chart section: own-vs-foreign margin on matching pair types, explicit column definitions, margin-based verdict (#9).
+- `verify` retrieval section relabelled as self-match sanity; adds score gap to the next paper, a nonsense-query negative control, and a cross-paper probe (#10).
 - Added `six` to marker service requirements; marker-pdf 1.10 imports it without declaring it, so models never loaded.
 - Marker service now uses the marker-pdf 1.x API (`PdfConverter`, `create_model_dict`, `text_from_rendered`). The old `convert_single_pdf` lookup no longer exists in 1.x, so every parse silently returned empty markdown and was marked `parsed`.
 - `/parse` returns 503 when Marker cannot load and 422 when it produces no text, instead of an empty 200 payload.

@@ -159,5 +159,6 @@ func runVerifyIT(t *testing.T, coll string) string {
 			t.Fatalf("output missing %q:\n%s", want, got)
 		}
 	}
+	t.Log("\n" + got)
 	return got
 }

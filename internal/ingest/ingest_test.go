@@ -41,18 +41,59 @@ func (f *fakeEmb) EmbedMultimodal(_ context.Context, in [][]embedder.Part) ([][]
 	return out, nil
 }
 
+// fakeStore behaves like Qdrant for one collection: points by ID, upserts
+// overwrite, and Upsert can be told to fail after N points (a mid-batch
+// failure) to model a partial write.
 type fakeStore struct {
-	deleted []string
-	points  []qdrant.Point
+	byID      map[string]qdrant.Point
+	points    []qdrant.Point // every point written, in order
+	pruned    []string
+	failAfter int // >0: Upsert writes this many points then errors
+	writes    int
 }
 
-func (f *fakeStore) DeletePaper(_ context.Context, id string) error {
-	f.deleted = append(f.deleted, id)
+func (f *fakeStore) init() {
+	if f.byID == nil {
+		f.byID = map[string]qdrant.Point{}
+	}
+}
+
+func (f *fakeStore) Upsert(_ context.Context, pts []qdrant.Point) error {
+	f.init()
+	for _, p := range pts {
+		if f.failAfter > 0 && f.writes >= f.failAfter {
+			return errors.New("upsert points 64-127: 503 Service Unavailable")
+		}
+		f.byID[p.ID] = p
+		f.points = append(f.points, p)
+		f.writes++
+	}
 	return nil
 }
-func (f *fakeStore) Upsert(_ context.Context, p []qdrant.Point) error {
-	f.points = append(f.points, p...)
+
+func (f *fakeStore) DeletePaperExcept(_ context.Context, id string, keep []string) error {
+	f.init()
+	k := map[string]bool{}
+	for _, x := range keep {
+		k[x] = true
+	}
+	for pid, p := range f.byID {
+		if p.Payload["arxiv_id"] == id && !k[pid] {
+			delete(f.byID, pid)
+		}
+	}
+	f.pruned = append(f.pruned, id)
 	return nil
+}
+
+func (f *fakeStore) Count(_ context.Context, id string) (int, error) {
+	n := 0
+	for _, p := range f.byID {
+		if p.Payload["arxiv_id"] == id {
+			n++
+		}
+	}
+	return n, nil
 }
 
 func doc() *parsed.Document {
@@ -80,8 +121,8 @@ func TestPaperBuildsAllPointTypes(t *testing.T) {
 	if res.TextPoints != 1 || res.AbstractPoints != 1 || res.ChartPoints != 1 || res.ChartsSkipped != 1 {
 		t.Fatalf("unexpected result %+v", res)
 	}
-	if len(st.deleted) != 1 || len(st.points) != 3 {
-		t.Fatalf("store calls wrong: deleted=%v points=%d", st.deleted, len(st.points))
+	if len(st.pruned) != 1 || len(st.points) != 3 || len(st.byID) != 3 {
+		t.Fatalf("store calls wrong: pruned=%v written=%d live=%d", st.pruned, len(st.points), len(st.byID))
 	}
 
 	types := map[string]qdrant.Point{}
@@ -114,8 +155,51 @@ func TestEmbedFailureLeavesExistingPoints(t *testing.T) {
 	if _, err := in.Paper(context.Background(), arxiv.Paper{}, doc()); err == nil {
 		t.Fatal("expected error")
 	}
-	if len(st.deleted) != 0 {
-		t.Fatal("deleted old points before embedding succeeded")
+	if len(st.pruned) != 0 || len(st.points) != 0 {
+		t.Fatal("store touched before embedding succeeded")
+	}
+}
+
+// Issue #8: a failure partway through the upsert must not leave the paper
+// with fewer points than before.
+func TestPartialUpsertKeepsExistingPoints(t *testing.T) {
+	st := &fakeStore{}
+	in := &Ingester{Embedder: &fakeEmb{}, Store: st,
+		Opts: Options{Chunk: chunker.Options{MaxTokens: 64, OverlapTokens: 8, MinTokens: 4}, MaxCharts: 10, MinChartB64: 1000}}
+	d := multiChunkDoc()
+	meta := arxiv.Paper{Title: "Paper", Abstract: "x"}
+
+	first, err := in.Paper(context.Background(), meta, d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, _ := st.Count(context.Background(), d.ID)
+	if before != first.Total() || before < 10 {
+		t.Fatalf("setup: %d points, want %d", before, first.Total())
+	}
+
+	// Re-ingest with different chunking; the store dies after 5 points.
+	st.failAfter, st.writes = 5, 0
+	in.Opts.Chunk.MaxTokens = 128
+	if _, err := in.Paper(context.Background(), meta, d); err == nil {
+		t.Fatal("expected upsert failure")
+	}
+	after, _ := st.Count(context.Background(), d.ID)
+	if after < before {
+		t.Fatalf("partial upsert lost points: %d -> %d", before, after)
+	}
+	if len(st.pruned) != 1 {
+		t.Fatal("stale-point prune ran after a failed upsert")
+	}
+
+	// Recovery: next run succeeds and leaves exactly the new set.
+	st.failAfter = 0
+	res, err := in.Paper(context.Background(), meta, d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := st.Count(context.Background(), d.ID); n != res.Total() {
+		t.Fatalf("after recovery %d points, want %d", n, res.Total())
 	}
 }
 

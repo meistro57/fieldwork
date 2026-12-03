@@ -206,10 +206,12 @@ type rankStat struct {
 	n, at1, at3 int
 	rr          float64
 	misses      []string
+	gaps        []float64 // correct paper's best score minus best other paper's score
 }
 
-func (r *rankStat) add(id string, rank int) {
+func (r *rankStat) add(id string, rank int, gap float64) {
 	r.n++
+	r.gaps = append(r.gaps, gap)
 	if rank == 1 {
 		r.at1++
 	}
@@ -233,8 +235,21 @@ func (r *rankStat) line(out io.Writer, papers int) {
 		fmt.Fprintf(out, "   %-24s  no test cases\n", r.name)
 		return
 	}
-	fmt.Fprintf(out, "   %-24s  n=%-3d top-1 %3.0f%%  top-3 %3.0f%%  MRR %.2f   (chance top-1 ~%.0f%%)\n",
-		r.name, r.n, pct(r.at1, r.n), pct(r.at3, r.n), r.rr/float64(r.n), 100/float64(max(papers, 1)))
+	minGap, sumGap := math.Inf(1), 0.0
+	nGap := 0
+	for _, g := range r.gaps {
+		if math.IsNaN(g) {
+			continue
+		}
+		sumGap += g
+		minGap = math.Min(minGap, g)
+		nGap++
+	}
+	if nGap == 0 {
+		nGap, minGap = 1, math.NaN()
+	}
+	fmt.Fprintf(out, "   %-24s  n=%-3d top-1 %3.0f%%  top-3 %3.0f%%  MRR %.2f  score gap to next paper: mean %+.3f, min %+.3f\n",
+		r.name, r.n, pct(r.at1, r.n), pct(r.at3, r.n), r.rr/float64(r.n), sumGap/float64(nGap), minGap)
 	if len(r.misses) > 0 {
 		fmt.Fprintf(out, "   %-24s  not first: %s\n", "", strings.Join(r.misses, " "))
 	}
@@ -258,8 +273,28 @@ func paperRank(hits []qdrant.Hit, wantID string) int {
 	return 0
 }
 
+// paperGap returns the best score of wantID minus the best score of any other
+// paper among hits (negative when another paper outranks it).
+func paperGap(hits []qdrant.Hit, wantID string) float64 {
+	own, other := math.NaN(), math.NaN()
+	for _, h := range hits {
+		if str(h.Payload["arxiv_id"]) == wantID {
+			if math.IsNaN(own) {
+				own = h.Score
+			}
+		} else if math.IsNaN(other) {
+			other = h.Score
+		}
+	}
+	if math.IsNaN(own) || math.IsNaN(other) {
+		return math.NaN()
+	}
+	return own - other
+}
+
 func reportRetrieval(ctx context.Context, out io.Writer, qc *qdrant.Client, emb *embedder.Client, papers []*paperPoints) error {
-	fmt.Fprintln(out, "2. Retrieval (paper-level rank of the correct paper; queries in Gemini query format)")
+	fmt.Fprintln(out, "2. Self-match sanity: each query comes from the same paper it should find, and every stored")
+	fmt.Fprintln(out, "   chunk carries its paper's title, so these check wiring and separation, not ranking quality.")
 
 	titles := make([]string, len(papers))
 	for i, p := range papers {
@@ -294,19 +329,19 @@ func reportRetrieval(ctx context.Context, out io.Writer, qc *qdrant.Client, emb 
 			return err
 		}
 		if p.hasAbstract {
-			tAbs.add(p.id, paperRank(hits, p.id))
+			tAbs.add(p.id, paperRank(hits, p.id), paperGap(hits, p.id))
 		}
 		hits, err = qc.Search(ctx, qdrant.VectorText, titleVecs[i], 60, nil)
 		if err != nil {
 			return err
 		}
-		tTextT.add(p.id, paperRank(hits, p.id))
+		tTextT.add(p.id, paperRank(hits, p.id), paperGap(hits, p.id))
 		if len(p.charts) > 0 {
 			hits, err = qc.Search(ctx, qdrant.VectorChart, titleVecs[i], 40, nil)
 			if err != nil {
 				return err
 			}
-			tChart.add(p.id, paperRank(hits, p.id))
+			tChart.add(p.id, paperRank(hits, p.id), paperGap(hits, p.id))
 		}
 	}
 	for j, i := range absIdx {
@@ -314,21 +349,117 @@ func reportRetrieval(ctx context.Context, out io.Writer, qc *qdrant.Client, emb 
 		if err != nil {
 			return err
 		}
-		tText.add(papers[i].id, paperRank(hits, papers[i].id))
+		tText.add(papers[i].id, paperRank(hits, papers[i].id), paperGap(hits, papers[i].id))
 	}
 
 	for _, r := range []*rankStat{tAbs, tTextT, tText, tChart} {
 		r.line(out, len(papers))
 	}
+
+	// Negative control: nonsense of similar length must score clearly below
+	// real titles, or the score scale carries no meaning.
+	nonsense := []string{
+		"velvet harbor quietly tangerine ladder orbit seventeen marble whisper",
+		"copper meadow sideways lantern biscuit fathom crimson pebble yonder",
+		"glacier umbrella nimble saxophone porridge tundra waffle zephyr",
+	}
+	nq := make([]string, len(nonsense))
+	for i, n := range nonsense {
+		nq[i] = embedder.FormatQuery(n)
+	}
+	nVecs, err := emb.EmbedTexts(ctx, nq)
+	if err != nil {
+		return fmt.Errorf("embed nonsense queries: %w", err)
+	}
+	var realTop []float64
+	for i, p := range papers {
+		if !p.hasAbstract {
+			continue
+		}
+		hits, err := qc.Search(ctx, qdrant.VectorAbstract, titleVecs[i], 1, nil)
+		if err != nil {
+			return err
+		}
+		if len(hits) > 0 {
+			realTop = append(realTop, hits[0].Score)
+		}
+	}
+	var junkTop []float64
+	for _, v := range nVecs {
+		hits, err := qc.Search(ctx, qdrant.VectorAbstract, v, 1, nil)
+		if err != nil {
+			return err
+		}
+		if len(hits) > 0 {
+			junkTop = append(junkTop, hits[0].Score)
+		}
+	}
+	rMin, rMean := minMean(realTop)
+	jMax, jMean := maxMean(junkTop)
+	verdict := "PASS"
+	if jMax >= rMin {
+		verdict = "FAIL: nonsense scores as high as a real title"
+	}
+	fmt.Fprintf(out, "   negative control (nonsense -> abstract): top score mean %.3f max %.3f  vs real titles mean %.3f min %.3f  [%s]\n",
+		jMean, jMax, rMean, rMin, verdict)
+
+	// Cross-paper probe: with the paper itself filtered out, which other
+	// paper does its abstract land on? Real semantic retrieval shows up as
+	// topically related neighbours, which self-match tests can't reveal.
+	fmt.Fprintln(out, "   cross-paper probe (abstract -> text chunks of OTHER papers):")
+	for j, i := range absIdx {
+		p := papers[i]
+		hits, err := qc.Search(ctx, qdrant.VectorText, absVecs[j], 1, map[string]any{
+			"must_not": []any{map[string]any{"key": "arxiv_id", "match": map[string]any{"value": p.id}}},
+		})
+		if err != nil {
+			return err
+		}
+		if len(hits) == 0 {
+			continue
+		}
+		h := hits[0]
+		fmt.Fprintf(out, "     %-13s %.38s\n       -> %.3f %-13s %.38s  [%s]\n",
+			p.id, p.title, h.Score, str(h.Payload["arxiv_id"]), str(h.Payload["title"]), oneLine(str(h.Payload["section"])))
+	}
 	fmt.Fprintln(out)
 	return nil
+}
+
+func minMean(xs []float64) (float64, float64) {
+	if len(xs) == 0 {
+		return math.NaN(), math.NaN()
+	}
+	m, sum := math.Inf(1), 0.0
+	for _, x := range xs {
+		m = math.Min(m, x)
+		sum += x
+	}
+	return m, sum / float64(len(xs))
+}
+
+func maxMean(xs []float64) (float64, float64) {
+	if len(xs) == 0 {
+		return math.NaN(), math.NaN()
+	}
+	m, sum := math.Inf(-1), 0.0
+	for _, x := range xs {
+		m = math.Max(m, x)
+		sum += x
+	}
+	return m, sum / float64(len(xs))
 }
 
 // ------------------------------------------------------------------- images
 
 func reportImages(ctx context.Context, out io.Writer, cfg *config.Config, qc *qdrant.Client, emb *embedder.Client, s *store.RedisStore, papers []*paperPoints, limit int) error {
 	fmt.Fprintln(out, "3. Charts: is the image really in the vector?")
-	fmt.Fprintln(out, "   cos(stored, X): text = caption+context only, image = picture only, joint = both (re-embedded)")
+	fmt.Fprintln(out, "   Each column is a cosine between two vectors of the SAME chart unless noted:")
+	fmt.Fprintln(out, "     s~txt   stored chart vector vs fresh text-only embedding (caption+context)")
+	fmt.Fprintln(out, "     s~img   stored chart vector vs fresh image-only embedding")
+	fmt.Fprintln(out, "     s~jnt   stored chart vector vs fresh text+image embedding (should be ~1.000)")
+	fmt.Fprintln(out, "     margin  image-only vs its OWN stored chart, minus mean vs the OTHER sampled charts' stored vectors")
+	fmt.Fprintln(out, "     rank    where the image-only vector ranks its own chart among all charts")
 
 	type sample struct {
 		hit                qdrant.Hit
@@ -401,16 +532,35 @@ func reportImages(ctx context.Context, out io.Writer, cfg *config.Config, qc *qd
 		return err
 	}
 
-	var sumText, sumImg, sumJoint float64
+	var sumText, sumImg, sumJoint, sumMargin float64
 	imgHits, imgTop3 := 0, 0
-	var imgVecs [][]float32
-	fmt.Fprintf(out, "   %-14s %-6s %-30s %6s %6s %6s  %s\n", "paper", "chart", "caption", "text", "image", "joint", "image-only search")
+	imgVecs := make([][]float32, len(samples))
+	for i := range samples {
+		imgVecs[i] = vecs[3*i+1]
+	}
+	total := countCharts(papers)
+	fmt.Fprintf(out, "   %-13s %-5s %-28s %6s %6s %6s %7s  %s\n", "paper", "chart", "caption", "s~txt", "s~img", "s~jnt", "margin", "rank")
 	for i, sm := range samples {
 		tv, iv, jv := vecs[3*i], vecs[3*i+1], vecs[3*i+2]
 		sv := stored[sm.hit.ID]
 		ct, ci, cj := cosine(sv, tv), cosine(sv, iv), cosine(sv, jv)
 		sumText, sumImg, sumJoint = sumText+ct, sumImg+ci, sumJoint+cj
-		imgVecs = append(imgVecs, iv)
+
+		// own-vs-foreign on the same kind of pair (image-only vs stored)
+		var foreign float64
+		nf := 0
+		for j, other := range samples {
+			if j == i {
+				continue
+			}
+			foreign += cosine(iv, stored[other.hit.ID])
+			nf++
+		}
+		margin := math.NaN()
+		if nf > 0 {
+			margin = ci - foreign/float64(nf)
+			sumMargin += margin
+		}
 
 		hits, err := qc.Search(ctx, qdrant.VectorChart, iv, 10, nil)
 		if err != nil {
@@ -429,14 +579,17 @@ func reportImages(ctx context.Context, out io.Writer, cfg *config.Config, qc *qd
 		if rank >= 1 && rank <= 3 {
 			imgTop3++
 		}
-		rankS := "not in top 10"
+		rankS := ">10"
 		if rank > 0 {
-			rankS = fmt.Sprintf("#%d of %d charts", rank, countCharts(papers))
+			rankS = fmt.Sprintf("#%d/%d", rank, total)
 		}
-		fmt.Fprintf(out, "   %-14s %-6d %-30.30s %6.3f %6.3f %6.3f  %s\n",
-			sm.paper.id, num(sm.hit.Payload["chart_index"]), oneLine(str(sm.hit.Payload["caption"])), ct, ci, cj, rankS)
+		fmt.Fprintf(out, "   %-13s %-5d %-28.28s %6.3f %6.3f %6.3f %+7.3f  %s\n",
+			sm.paper.id, num(sm.hit.Payload["chart_index"]), oneLine(str(sm.hit.Payload["caption"])), ct, ci, cj, margin, rankS)
 	}
 	n := float64(len(samples))
+	meanMargin := sumMargin / n
+	fmt.Fprintf(out, "   mean          s~txt %.3f  s~img %.3f  s~jnt %.3f  margin %+.3f  | image-only finds own chart: top-1 %d/%d, top-3 %d/%d (chance ~%.0f%%)\n",
+		sumText/n, sumImg/n, sumJoint/n, meanMargin, imgHits, len(samples), imgTop3, len(samples), 100/float64(max(total, 1)))
 	var pair, pairs float64
 	for i := range imgVecs {
 		for j := i + 1; j < len(imgVecs); j++ {
@@ -444,25 +597,24 @@ func reportImages(ctx context.Context, out io.Writer, cfg *config.Config, qc *qd
 			pairs++
 		}
 	}
-	fmt.Fprintf(out, "   mean            text %.3f  image %.3f  joint %.3f   | image-only search found its own chart: top-1 %d/%d, top-3 %d/%d\n",
-		sumText/n, sumImg/n, sumJoint/n, imgHits, len(samples), imgTop3, len(samples))
 	if pairs > 0 {
-		fmt.Fprintf(out, "   mean cosine between different charts' image-only vectors: %.3f (lower = images are distinguishable)\n", pair/pairs)
+		fmt.Fprintf(out, "   (context) image-only vs image-only across different charts: mean %.3f; a different pair type from s~img, not its baseline\n", pair/pairs)
 	}
 
 	half := (len(samples) + 1) / 2
+	discriminative := meanMargin > 0.03 && imgTop3 >= half
 	switch {
 	case sumJoint/n < 0.97:
 		fmt.Fprintln(out, "   VERDICT: stored vectors don't match a fresh joint embedding; ingest and verify disagree (re-embed with --force)")
 	case sumText/n > 0.995:
 		fmt.Fprintln(out, "   VERDICT: images are NOT contributing; stored vectors equal the text-only embedding")
-	case imgTop3 >= half && sumText/n > sumImg/n+0.1:
+	case discriminative && sumText/n > sumImg/n+0.1:
 		fmt.Fprintln(out, "   VERDICT: images ARE embedded (image alone finds its chart), but text dominates the joint vector;")
 		fmt.Fprintln(out, "            word search over charts is strong, purely visual similarity is weaker")
-	case imgTop3 >= half:
+	case discriminative:
 		fmt.Fprintln(out, "   VERDICT: images ARE embedded; the picture alone retrieves its own chart")
 	case sumText/n < 0.99:
-		fmt.Fprintln(out, "   VERDICT: images change the vector, but the image alone rarely finds its own chart; check results above")
+		fmt.Fprintln(out, "   VERDICT: images change the vector, but image-only is not discriminative (low margin or rank); check results above")
 	default:
 		fmt.Fprintln(out, "   VERDICT: inconclusive; see numbers above")
 	}

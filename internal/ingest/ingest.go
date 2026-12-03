@@ -32,8 +32,9 @@ type Embedder interface {
 
 // VectorStore is satisfied by *qdrant.Client.
 type VectorStore interface {
-	DeletePaper(ctx context.Context, arxivID string) error
 	Upsert(ctx context.Context, points []qdrant.Point) error
+	DeletePaperExcept(ctx context.Context, arxivID string, keep []string) error
+	Count(ctx context.Context, arxivID string) (int, error)
 }
 
 // Options tune what gets embedded.
@@ -174,13 +175,30 @@ func (in *Ingester) Paper(ctx context.Context, meta arxiv.Paper, doc *parsed.Doc
 		return res, fmt.Errorf("nothing to embed (empty markdown, no abstract, no charts)")
 	}
 
-	// Embed everything first, then swap: a failed embed never wipes the
-	// paper's existing points.
-	if err := in.Store.DeletePaper(ctx, id); err != nil {
-		return res, fmt.Errorf("clear old points: %w", err)
-	}
+	// Replace without a window where the paper is empty:
+	//  1. upsert every new point (IDs are deterministic, so unchanged chunks
+	//     overwrite themselves in place)
+	//  2. only after every batch succeeded, delete this paper's points that
+	//     are not in the new set (stale chunks from an older chunking)
+	//  3. confirm the paper now has exactly len(points) points
+	// A failure in 1 leaves the old points in place (some possibly already
+	// refreshed); nothing is deleted until the new set is fully written.
 	if err := in.Store.Upsert(ctx, points); err != nil {
-		return res, fmt.Errorf("upsert: %w", err)
+		return res, fmt.Errorf("upsert (existing points kept): %w", err)
+	}
+	keep := make([]string, len(points))
+	for i, p := range points {
+		keep[i] = p.ID
+	}
+	if err := in.Store.DeletePaperExcept(ctx, id, keep); err != nil {
+		return res, fmt.Errorf("remove stale points (new points are written): %w", err)
+	}
+	n, err := in.Store.Count(ctx, id)
+	if err != nil {
+		return res, fmt.Errorf("count after write: %w", err)
+	}
+	if n != len(points) {
+		return res, fmt.Errorf("paper has %d points after write, expected %d", n, len(points))
 	}
 	res.Duration = time.Since(started)
 	return res, nil
