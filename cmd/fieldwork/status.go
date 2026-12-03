@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -35,12 +36,14 @@ func newStatusCommand(cfg *config.Config) *cobra.Command {
 			fmt.Fprintf(out, "  QDRANT_URL: %s\n", cfg.QdrantURL)
 			fmt.Fprintf(out, "  REDIS_URL: %s\n", cfg.RedisURL)
 			fmt.Fprintf(out, "  PDF_CACHE_DIR: %s\n", cfg.PDFCacheDir)
+			fmt.Fprintf(out, "  PARSED_DIR: %s\n", cfg.ParsedDir)
+			fmt.Fprintf(out, "  MARKER_PDF_ROOT: %s\n", valueOrUnset(cfg.MarkerPDFRoot))
 			fmt.Fprintf(out, "  GEMINI_API_KEY: %s\n", keyStatus(cfg.GeminiAPIKey))
 			fmt.Fprintln(out, "")
 			fmt.Fprintln(out, "Service health")
 
 			results := []healthResult{
-				healthHTTP("marker", strings.TrimRight(cfg.MarkerServiceURL, "/")+"/health", time.Duration(cfg.MarkerServiceTimeoutSeconds)*time.Second),
+				healthMarker(strings.TrimRight(cfg.MarkerServiceURL, "/") + "/health"),
 				healthHTTP("qdrant", strings.TrimRight(cfg.QdrantURL, "/")+"/collections", 10*time.Second),
 				healthRedis(cfg.RedisURL),
 			}
@@ -86,6 +89,45 @@ func healthHTTP(name, url string, timeout time.Duration) healthResult {
 	}
 
 	return healthResult{Name: name, Status: "down", Details: fmt.Sprintf("%s", resp.Status)}
+}
+
+func valueOrUnset(v string) string {
+	if strings.TrimSpace(v) == "" {
+		return "(unset)"
+	}
+	return v
+}
+
+// healthMarker reads the marker service's readiness, not just its HTTP status:
+// a running container whose Marker models failed to load must not look healthy.
+func healthMarker(url string) healthResult {
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Get(url)
+	if err != nil {
+		return healthResult{Name: "marker", Status: "down", Details: err.Error()}
+	}
+	defer resp.Body.Close()
+
+	var body struct {
+		MarkerVersion string  `json:"marker_version"`
+		MarkerState   string  `json:"marker_state"`
+		MarkerError   string  `json:"marker_error"`
+		LoadSeconds   float64 `json:"load_seconds"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&body)
+
+	switch {
+	case resp.StatusCode < 200 || resp.StatusCode >= 300:
+		return healthResult{Name: "marker", Status: "down", Details: fmt.Sprintf("%s %s", resp.Status, body.MarkerError)}
+	case body.MarkerState == "":
+		// Old service build without readiness reporting.
+		return healthResult{Name: "marker", Status: "healthy", Details: fmt.Sprintf("%s (v%s, readiness unknown: rebuild the marker image)", resp.Status, body.MarkerVersion)}
+	case body.MarkerState == "ready":
+		return healthResult{Name: "marker", Status: "healthy", Details: fmt.Sprintf("models ready (v%s, loaded in %.0fs)", body.MarkerVersion, body.LoadSeconds)}
+	default:
+		// loading/idle: service is up; models load on first use. Not a failure.
+		return healthResult{Name: "marker", Status: "healthy", Details: fmt.Sprintf("up, models %s (v%s)", body.MarkerState, body.MarkerVersion)}
+	}
 }
 
 func healthRedis(redisURL string) healthResult {

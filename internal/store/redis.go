@@ -118,6 +118,27 @@ func (s *RedisStore) SetMeta(ctx context.Context, id string, paper arxiv.Paper) 
 	return s.client.HSet(ctx, metaKey(id), values).Err()
 }
 
+// SetMetaFields merges extra fields into a paper's meta hash without
+// touching the harvest fields (title, authors, ...).
+func (s *RedisStore) SetMetaFields(ctx context.Context, id string, fields map[string]any) error {
+	if strings.TrimSpace(id) == "" {
+		return fmt.Errorf("id cannot be empty")
+	}
+	if len(fields) == 0 {
+		return nil
+	}
+	return s.client.HSet(ctx, metaKey(id), fields).Err()
+}
+
+// GetMetaField reads one field from a paper's meta hash ("" if missing).
+func (s *RedisStore) GetMetaField(ctx context.Context, id, field string) (string, error) {
+	v, err := s.client.HGet(ctx, metaKey(id), field).Result()
+	if err == redis.Nil {
+		return "", nil
+	}
+	return v, err
+}
+
 func (s *RedisStore) GetMeta(ctx context.Context, id string) (arxiv.Paper, error) {
 	values, err := s.client.HGetAll(ctx, metaKey(id)).Result()
 	if err != nil {
