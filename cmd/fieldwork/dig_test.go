@@ -55,7 +55,6 @@ func TestStripVersion(t *testing.T) {
 	}
 }
 
-
 func TestSplitIDs(t *testing.T) {
 	ids, err := splitIDs(" 2401.12345, hep-th/0002034v2 ,2612.02583v1 ")
 	if err != nil {
@@ -110,5 +109,12 @@ func TestIDSetAndFilterIDs(t *testing.T) {
 	got := filterIDs(all, target)
 	if len(got) != 2 || got[0] != "2401.12345" || got[1] != "hep-th/0002034v2" {
 		t.Fatalf("filtered = %v, want only requested IDs", got)
+	}
+
+	// D1: idSet/filterIDs are case-insensitive so a later parse/embed run
+	// matches regardless of the casing used at harvest time.
+	caseTarget := idSet([]string{"HEP-TH/0002034V2"})
+	if got := filterIDs([]string{"hep-th/0002034v2"}, caseTarget); len(got) != 1 {
+		t.Fatalf("case-insensitive filter failed: %v", got)
 	}
 }

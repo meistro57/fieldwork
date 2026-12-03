@@ -148,11 +148,11 @@ func TestHarvestByIDsRequiresFetcher(t *testing.T) {
 
 func TestCanonicalID(t *testing.T) {
 	for in, want := range map[string]string{
-		"2401.12345":     "2401.12345",
-		"2401.12345v2":   "2401.12345",
-		"hep-th/0002034":  "hep-th/0002034",
+		"2401.12345":       "2401.12345",
+		"2401.12345v2":     "2401.12345",
+		"hep-th/0002034":   "hep-th/0002034",
 		"HEP-TH/0002034v2": "hep-th/0002034",
-		" 2401.12345 ":   "2401.12345",
+		" 2401.12345 ":     "2401.12345",
 	} {
 		if got := canonicalID(in); got != want {
 			t.Fatalf("canonicalID(%q) = %q want %q", in, got, want)

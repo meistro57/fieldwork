@@ -88,7 +88,7 @@ func (h *Harvester) HarvestByIDs(ctx context.Context, ids []string) (*Result, er
 		return nil, fmt.Errorf("paper client does not support ID lookup (FetchByIDs)")
 	}
 
-	normalized, _ := normalizeIDs(ids)
+	normalized := normalizeIDs(ids)
 	if len(normalized) == 0 {
 		return nil, fmt.Errorf("no arXiv IDs provided")
 	}
@@ -225,21 +225,18 @@ func (h *Harvester) harvestPapers(ctx context.Context, kind string, papers []arx
 
 // normalizeIDs trims whitespace, drops empties, and deduplicates (first
 // occurrence wins, order preserved).
-func normalizeIDs(ids []string) ([]string, map[string]bool) {
-	seen := make(map[string]bool)
+func normalizeIDs(ids []string) []string {
+	seen := make(map[string]bool, len(ids))
 	out := make([]string, 0, len(ids))
 	for _, raw := range ids {
 		id := strings.TrimSpace(raw)
-		if id == "" {
-			continue
-		}
-		if seen[id] {
+		if id == "" || seen[id] {
 			continue
 		}
 		seen[id] = true
 		out = append(out, id)
 	}
-	return out, seen
+	return out
 }
 
 // canonicalID maps an arXiv ID to a comparable canonical form: lowercased,

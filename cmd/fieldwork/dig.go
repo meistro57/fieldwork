@@ -484,9 +484,13 @@ func idSet(ids []string) map[string]bool {
 	if len(ids) == 0 {
 		return nil
 	}
+	// Normalise to lowercase so a later parse/embed --arxiv-id run matches
+	// regardless of the casing used at harvest time (canonicalID in the
+	// harvester is also case-insensitive). Version suffixes are intentionally
+	// NOT stripped here: both sides carry the same stored spelling.
 	m := make(map[string]bool, len(ids))
 	for _, id := range ids {
-		m[strings.TrimSpace(id)] = true
+		m[strings.ToLower(strings.TrimSpace(id))] = true
 	}
 	return m
 }
@@ -499,7 +503,7 @@ func filterIDs(ids []string, target map[string]bool) []string {
 	}
 	out := make([]string, 0, len(ids))
 	for _, id := range ids {
-		if target[id] {
+		if target[strings.ToLower(strings.TrimSpace(id))] {
 			out = append(out, id)
 		}
 	}
