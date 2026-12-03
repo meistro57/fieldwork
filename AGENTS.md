@@ -105,7 +105,7 @@ Gotcha: `fieldwork status` exits non-zero if any service is unhealthy.
 ### Go marker client (`internal/marker/client.go`)
 - `Parse(pdfPath string) (*ParseResult, error)`
 - Uses `MARKER_SERVICE_URL`
-- Timeout configurable from `MARKER_SERVICE_TIMEOUT_SECONDS` (default 120)
+- Timeout configurable from `MARKER_SERVICE_TIMEOUT_SECONDS` (code fallback 600; documented operating value 3600 — see `.env.example`). Override per-run with `dig --marker-timeout <seconds>`.
 - Retries: 2 attempts with 5s backoff (configurable fields on client)
 
 ### Dig full-phase behavior (`cmd/fieldwork/dig.go`)
