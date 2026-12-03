@@ -17,7 +17,7 @@
     "ingested_at": "2026-12-03T17:47:42Z",
     "summary": "Quantum spiking neurons keep state information between time steps: QLIF [1] neurons store memory in the measured qubit, while SQS [2] neurons use dedicated unmeasured qubits. This note introduces an SQS ansatz that adds a read gate per memory qubit, demonstrating long-term recall.",
     "abs_url": "https://arxiv.org/abs/2612.02535v1",
-    "pdf_url": "https://arxiv.org/pdf/2612.02535v1",
+    "pdf_url": "https://arxiv.org/pdf/2612.02535v1.pdf",
     "embedding_model": "google/gemini-embedding-2",
     "lanes": {
       "text_chunk": 4,
@@ -28,6 +28,9 @@
     "sections": [
       "I. Introduction",
       "II. Methods and Results"
-    ]
+    ],
+    "verified_status": "done",
+    "embedded_at": "2026-12-03T17:47:43Z",
+    "verified": true
   }
 ]

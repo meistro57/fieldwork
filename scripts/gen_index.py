@@ -59,7 +59,7 @@ HTML = r'''<!doctype html>
 </main>
 <script>
 let PAPERS=[], cats=new Set(), activeCat=null;
-function esc(s){return (s??'').replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
+function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
 function laneText(l){const names={text_chunk:'text',abstract:'abstract',chart:'chart'};const n=names[l]||l;
  return `${l}:${(l.count??l)}`}
 function render(){
