@@ -59,9 +59,26 @@ check('render() does not throw on numeric total_points', !globalThis.__renderErr
 check('count matches papers.length', elCount.textContent === (papers.length + ' paper' + (papers.length === 1 ? '' : 's')), 'got: ' + elCount.textContent);
 const first = papers[0];
 check('numeric "' + first.total_points + ' pts" badge rendered', new RegExp('\\b' + first.total_points + ' pts\\b').test(elList.innerHTML));
-check('a title rendered once', (elList.innerHTML.match(/Memory models of adaptive behaviour|Nested interaction networks|How to Recall Using Stochastic Quantum/g) || []).length === papers.length);
-check('abs URL -> arxiv.org/abs', elList.innerHTML.includes('arxiv.org/abs/' + first.arxiv_id));
-check('pdf URL -> arxiv.org/pdf/*.pdf', elList.innerHTML.includes('arxiv.org/pdf/' + first.arxiv_id + '.pdf'));
+// Every verified paper's title must render exactly once (escaped), regardless
+// of source (arXiv or external).
+let titleOk = true;
+const flatHtml = elList.innerHTML.replace(/\s+/g, ' ');
+for (const p of papers) {
+  const t = (p.title || '').trim().replace(/\s+/g, ' ');
+  const n = (flatHtml.match(new RegExp(t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g')) || []).length;
+  if (n !== 1) { titleOk = false; break; }
+}
+check('each title rendered exactly once', titleOk);
+// URL assertions target the first arXiv paper (external-source papers use their
+// own canonical URL, not arxiv.org).
+const arxivFirst = papers.find(p => (p.abs_url || '').startsWith('https://arxiv.org/abs/'));
+if (arxivFirst) {
+  check('abs URL -> arxiv.org/abs', elList.innerHTML.includes('arxiv.org/abs/' + arxivFirst.arxiv_id));
+  check('pdf URL -> arxiv.org/pdf/*.pdf', elList.innerHTML.includes('arxiv.org/pdf/' + arxivFirst.arxiv_id + '.pdf'));
+} else {
+  check('abs URL -> arxiv.org/abs', false, 'no arXiv paper in catalog');
+  check('pdf URL -> arxiv.org/pdf/*.pdf', false, 'no arXiv paper in catalog');
+}
 
 elQ.value = 'quantum';
 globalThis.__render();

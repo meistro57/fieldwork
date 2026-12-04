@@ -55,6 +55,16 @@ def to_pdf_url(aid):
     return ("https://arxiv.org/pdf/" + i + ".pdf") if i else None
 
 
+_ARXIV_ID = re.compile(r"^(\d{4}\.\d{4,5}(?:v\d+)?|[\w.-]+/\d{4,7}(?:v\d+)?)$")
+
+
+def is_arxiv_id(aid):
+    """True only when the id matches an arXiv id shape (new 4.4+ or legacy
+    category/number). A non-arXiv source id (e.g. 'sentience-engineering')
+    must never produce a fabricated arxiv.org/abs or /pdf URL."""
+    return bool(aid) and bool(_ARXIV_ID.match(extract_arxiv_id(aid)))
+
+
 def _redis_cli(*args):
     try:
         out = subprocess.run(["redis-cli", "-u", REDIS_URL, *args],
@@ -121,9 +131,12 @@ def build_catalog(pts):
         e = papers.setdefault(aid, {
             "arxiv_id": aid, "title": None, "authors": [], "categories": [],
             "submitted_at": None, "ingested_at": None, "summary": None,
-            "abs_url": None, "pdf_url": None, "embedding_model": None,
+            "abs_url": None, "pdf_url": None, "source_url": None,
+            "embedding_model": None,
             "lanes": Counter(), "total_points": 0, "sections": set(),
         })
+        if pay.get("pdf_url"):
+            e["source_url"] = pay["pdf_url"]
         e["total_points"] += 1
         e["lanes"][pay.get("point_type", "unknown")] += 1
         e["title"] = e["title"] or pay.get("title")
@@ -154,8 +167,16 @@ def build_catalog(pts):
         rec = dict(e)
         rec["lanes"] = dict(rec["lanes"])
         rec["sections"] = sorted(rec["sections"])
-        rec["abs_url"] = to_abs_url(aid)
-        rec["pdf_url"] = to_pdf_url(aid)
+        if is_arxiv_id(aid):
+            rec["abs_url"] = to_abs_url(aid)
+            rec["pdf_url"] = to_pdf_url(aid)
+        else:
+            rec["abs_url"] = e.get("source_url")
+            rec["pdf_url"] = e.get("source_url")
+        if rec.get("source_url"):
+            rec["source_url"] = e.get("source_url")
+        else:
+            rec.pop("source_url", None)
         rec["verified_status"] = status or "unknown"
         rec["embedded_at"] = meta.get("embedded_at")
         rec["verified"] = verified
