@@ -4,6 +4,29 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-04
+
+Release notes: harvest, parse and embed are complete, targeted arXiv
+acquisition (exact IDs and keyword search) is in, and the verified collection is
+published as a static research library.
+
+### Added (targeted acquisition)
+
+- `dig --query "terms"` searches arXiv by keyword: every term is quoted and escaped, terms are ANDed, and `--category`, `--since`, `--until`, `--sort relevance|submitted|updated` and `--sort-order` refine the search. Pagination is bounded (100 per request, 2000 results) and paced by the client's request interval with 429 backoff.
+- `internal/arxiv.Client.Search` returns the matched papers plus arXiv's reported total, so a selection can be previewed with a real match count.
+- `dig --dry-run` previews a `--query`/`--arxiv-id` selection with one metadata request: per-paper status, selected/already-complete/failed counts, and an estimated embedding workload. It downloads nothing, writes nothing and makes no paid call.
+- Targeted harvest records `requested_id`, `resolved_id`, `version` and `harvest_source` (`targeted` | `query` | `latest`) in Redis meta, so provenance survives the run.
+- `scripts/gen_catalog.py --check` validates the published catalog offline (schema, verified gate, URL provenance, lane sums, ordering, canonical serialization); wired into CI and `make test`.
+- `make site` / `make site-check` and `scripts/publish_site.sh`: bounded, coalesced publication (lock file, skip unchanged commit, last-good retention).
+- Research library: per-paper permalinks (`#p-<id>`), year in the search index, and a "Publisher source" link for non-arXiv entries.
+
+### Fixed (idempotency)
+
+- Harvesting a paper that was already parsed or embedded no longer resets its status to `downloaded`, which previously forced a re-parse and a paid re-embed of unchanged work. A repeat at the same version is now counted `completed` and left untouched; `--force` re-runs it.
+- A recorded successful embed (`embedded_at` with no `embed_error`) counts as completion even if the status key was lost or reset, matching the rule the catalogue uses to publish.
+- A newer version no longer discards the previous one: before upgrading, the previous version's abstract, parsed/embedded timestamps, point counts, embedding model and resolved ID move into `superseded_*` meta, and the old parse artifact and PDF are copied aside.
+- A paper keeps the Redis key it already has (matched by version-stripped ID), so a different spelling cannot create a duplicate record for the same paper.
+
 ### Added (ingestion)
 
 - Chunk validation gate before embedding (contiguous 0..n-1 indices, minimum coverage); failures set status `failed` with `chunk_error` (#6).

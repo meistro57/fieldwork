@@ -34,9 +34,11 @@ jobs:
         with:
           node-version: '20'
 
-      - name: Regenerate catalog from fixture and render-check
-        run: |
-          node scripts/test_render.mjs
+      - name: Validate committed catalog (schema, gate, URLs, determinism)
+        run: python3 scripts/gen_catalog.py --check
+
+      - name: Render-check the shipped catalog
+        run: node scripts/test_render.mjs
 
   marker-service-check:
     name: Marker service check

@@ -12,11 +12,12 @@ import (
 	"time"
 
 	"fieldwork/internal/arxiv"
+	"fieldwork/internal/version"
 )
 
 const (
 	defaultBaseURL        = "https://api.semanticscholar.org/graph/v1/paper/search"
-	defaultUserAgent      = "fieldwork/1.0 (https://github.com/meistro57/fieldwork)"
+	defaultUserAgent      = version.UserAgent
 	defaultRequestSpacing = 1 * time.Second
 	defaultQuery          = "quantum physics OR quantum mechanics OR condensed matter OR high energy physics"
 	defaultFields         = "title,abstract,authors,year,externalIds,openAccessPdf,publicationDate,fieldsOfStudy"

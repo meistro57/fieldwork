@@ -1,6 +1,6 @@
 BINARY=bin/fieldwork
 
-.PHONY: env build service service-gpu service-infra logs dig parse embed query status verify test test-qdrant clean
+.PHONY: env build service service-gpu service-infra logs dig parse embed query status verify site site-check test test-qdrant clean
 
 # Create .env from .env.example, or update it in place keeping your values
 env:
@@ -43,9 +43,21 @@ query:
 status:
 	go run ./cmd/fieldwork status $(ARGS)
 
+# Regenerate the static research library from verified ingests (needs Qdrant + Redis)
+site:
+	python3 scripts/gen_catalog.py
+	python3 scripts/gen_catalog.py --check
+	node scripts/test_render.mjs
+
+# Validate the committed catalog offline (no services needed)
+site-check:
+	python3 scripts/gen_catalog.py --check
+	node scripts/test_render.mjs
+
 test:
 	go test ./...
 	python3 -m compileall -q python/marker_service
+	python3 scripts/gen_catalog.py --check
 	node scripts/test_render.mjs
 
 # Integration test against a live Qdrant (uses a throwaway collection)

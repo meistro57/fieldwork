@@ -200,7 +200,137 @@ def atomic_write(path, data):
         raise
 
 
+REQUIRED_FIELDS = ("arxiv_id", "title", "authors", "categories", "submitted_at",
+                   "lanes", "total_points", "verified", "abs_url", "pdf_url")
+ALLOWED_KEYS = set(REQUIRED_FIELDS) | {
+    "summary", "source_url", "embedding_model", "sections", "ingested_at",
+    "verified_status", "embedded_at",
+}
+MAX_SUMMARY = SUMMARY_MAX + 1  # summary carries at most one truncation marker
+
+
+def validate_catalog(data, raw_text=None):
+    """Validate a published catalog without any live service.
+
+    Checks the schema, the verified-status gate, URL provenance, per-lane
+    counts, ordering/determinism and that no full text or internal paths leak
+    into the published file. Returns a list of human-readable problems.
+    """
+    problems = []
+    if not isinstance(data, list):
+        return ["catalog root is %s, expected a list" % type(data).__name__]
+
+    seen = set()
+    prev_key = None
+    for i, rec in enumerate(data):
+        where = "record %d" % i
+        if not isinstance(rec, dict):
+            problems.append("%s is not an object" % where)
+            continue
+        aid = rec.get("arxiv_id")
+        where = "record %d (%s)" % (i, aid)
+
+        for field in REQUIRED_FIELDS:
+            if field not in rec:
+                problems.append("%s missing %r" % (where, field))
+        extra = set(rec) - ALLOWED_KEYS
+        if extra:
+            problems.append("%s has unexpected field(s): %s" % (where, ", ".join(sorted(extra))))
+
+        if not aid:
+            problems.append("%s has an empty arxiv_id" % where)
+        elif aid in seen:
+            problems.append("%s is duplicated" % where)
+        else:
+            seen.add(aid)
+
+        if rec.get("verified") is not True:
+            problems.append("%s is not verified (the catalog must gate on verified ingests)" % where)
+        if not rec.get("title"):
+            problems.append("%s has no title" % where)
+        if not rec.get("submitted_at"):
+            # A non-arXiv source may not publish a date; then the ingest time is
+            # the only provenance date and must be present.
+            if is_arxiv_id(aid) or not rec.get("ingested_at"):
+                problems.append("%s has no submitted_at (and no ingested_at fallback)" % where)
+        for field in ("authors", "categories"):
+            if not isinstance(rec.get(field), list):
+                problems.append("%s %r is not a list" % (where, field))
+
+        lanes = rec.get("lanes")
+        if not isinstance(lanes, dict):
+            problems.append("%s lanes is not an object" % where)
+        else:
+            for lane, n in lanes.items():
+                if lane not in ("text_chunk", "abstract", "chart"):
+                    problems.append("%s has an unknown lane %r" % (where, lane))
+                if not isinstance(n, int) or n < 0:
+                    problems.append("%s lane %r count is not a non-negative int" % (where, lane))
+            total = rec.get("total_points")
+            if isinstance(total, int) and sum(lanes.values()) != total:
+                problems.append("%s total_points %d != sum of lanes %d"
+                                % (where, total, sum(lanes.values())))
+        if not isinstance(rec.get("total_points"), int) or rec.get("total_points", 0) < 1:
+            problems.append("%s has no verified points" % where)
+
+        # URL provenance: an arXiv paper must link to its own arXiv record.
+        if is_arxiv_id(aid):
+            want_abs = to_abs_url(aid)
+            want_pdf = to_pdf_url(aid)
+            if rec.get("abs_url") != want_abs:
+                problems.append("%s abs_url is %r, expected %r" % (where, rec.get("abs_url"), want_abs))
+            if rec.get("pdf_url") != want_pdf:
+                problems.append("%s pdf_url is %r, expected %r" % (where, rec.get("pdf_url"), want_pdf))
+        else:
+            for field in ("abs_url", "pdf_url"):
+                url = rec.get(field)
+                if url and not str(url).startswith(("http://", "https://")):
+                    problems.append("%s %s is not an absolute URL: %r" % (where, field, url))
+
+        summary = rec.get("summary")
+        if summary is not None:
+            if not isinstance(summary, str):
+                problems.append("%s summary is not a string" % where)
+            elif len(summary) > MAX_SUMMARY:
+                problems.append("%s summary is %d chars, over the %d-char metadata bound"
+                                % (where, len(summary), MAX_SUMMARY))
+
+        key = ((rec.get("submitted_at") or ""), (aid or ""))
+        if prev_key is not None and key < prev_key:
+            problems.append("%s is out of order (deterministic sort is submitted_at, arxiv_id)" % where)
+        prev_key = key
+
+    if raw_text is not None:
+        canonical = json.dumps(data, indent=2, ensure_ascii=False) + chr(10)
+        if raw_text != canonical:
+            problems.append("catalog file is not in canonical serialized form (regenerate it)")
+
+    return problems
+
+
+def check_catalog_file(path):
+    """Validate the catalog file on disk; returns (problems, record count)."""
+    with open(path) as f:
+        raw = f.read()
+    try:
+        data = json.loads(raw)
+    except ValueError as exc:
+        return ["catalog is not valid JSON: %s" % exc], 0
+    return validate_catalog(data, raw), len(data) if isinstance(data, list) else 0
+
+
 def main():
+    if "--check" in sys.argv[1:]:
+        path = os.path.join(OUT, "papers.json")
+        problems, n = check_catalog_file(path)
+        if problems:
+            print("catalog INVALID (%d problem(s)) in %s" % (len(problems), path))
+            for problem in problems:
+                print("  - " + problem)
+            return 1
+        print("catalog OK: %d verified paper(s) in %s" % (n, path))
+        return 0
+
     pts = scroll_all()
     catalog = build_catalog(pts)
     os.makedirs(OUT, exist_ok=True)
@@ -214,4 +344,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

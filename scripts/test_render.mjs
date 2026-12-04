@@ -63,11 +63,17 @@ check('numeric "' + first.total_points + ' pts" badge rendered', new RegExp('\\b
 // of source (arXiv or external).
 let titleOk = true;
 const flatHtml = elList.innerHTML.replace(/\s+/g, ' ');
+// Titles are rendered through the page's esc(), so compare the escaped form:
+// a title containing a quote must appear as &quot;, never as a bare quote.
+const escHtml = s => String(s ?? '').replace(/[&<>"']/g,
+  c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 for (const p of papers) {
-  const t = (p.title || '').trim().replace(/\s+/g, ' ');
+  const t = escHtml((p.title || '').trim()).replace(/\s+/g, ' ');
   const n = (flatHtml.match(new RegExp(t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g')) || []).length;
   if (n !== 1) { titleOk = false; break; }
 }
+check('titles with quotes/angle brackets are escaped',
+  papers.filter(p => /["<>]/.test(p.title || '')).every(p => !elList.innerHTML.includes('>' + p.title + '<')));
 check('each title rendered exactly once', titleOk);
 // URL assertions target the first arXiv paper (external-source papers use their
 // own canonical URL, not arxiv.org).

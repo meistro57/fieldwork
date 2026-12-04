@@ -10,6 +10,7 @@ import (
 
 	"fieldwork/config"
 	"fieldwork/internal/qdrant"
+	"fieldwork/internal/version"
 
 	redis "github.com/redis/go-redis/v9"
 	"github.com/spf13/cobra"
@@ -28,7 +29,7 @@ func newStatusCommand(cfg *config.Config) *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			out := cmd.OutOrStdout()
 
-			fmt.Fprintln(out, "FIELDWORK status")
+			fmt.Fprintf(out, "FIELDWORK status (version %s)\n", version.Version)
 			fmt.Fprintln(out, "")
 			fmt.Fprintln(out, "Environment")
 			fmt.Fprintf(out, "  ARXIV_CATEGORIES: %s\n", strings.Join(cfg.ArxivCategories, ","))

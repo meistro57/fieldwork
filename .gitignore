@@ -5,3 +5,6 @@ bin/
 data/
 __pycache__/
 *.pyc
+
+# publication lock (scripts/publish_site.sh)
+.site-publish.lock

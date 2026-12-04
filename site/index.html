@@ -130,6 +130,9 @@
   font-family:var(--mono); font-size:.74rem; letter-spacing:.1em; color:var(--honey-2);
   display:block; margin-bottom:.55rem;
  }
+ .paper .id a.permalink{color:inherit; text-decoration:none; border-bottom:1px dotted transparent}
+ .paper .id a.permalink:hover,.paper .id a.permalink:focus-visible{border-bottom-color:var(--honey-2)}
+ .paper:target{border-color:var(--honey); box-shadow:0 0 0 1px var(--honey)}
  .paper h2{
   font-family:var(--serif); font-weight:600; font-size:clamp(1.15rem,2.2vw,1.5rem); line-height:1.25;
   margin:0 0 .6rem; letter-spacing:-.01em;
@@ -238,7 +241,7 @@
   <div class="searchrow">
    <div class="searchbox">
     <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><line x1="16.5" y1="16.5" x2="21" y2="21"></line></svg>
-    <input type="search" id="q" placeholder="Search title, authors, category, summary…" autocomplete="off" aria-label="Search the catalog" aria-describedby="count">
+    <input type="search" id="q" placeholder="Search title, authors, category, year, paper ID, summary…" autocomplete="off" aria-label="Search the catalog" aria-describedby="count">
    </div>
    <span class="count" id="count" role="status" aria-live="polite"></span>
   </div>
@@ -261,6 +264,7 @@
 <script>
 let PAPERS=[], cats=new Set(), activeCat=null;
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
+function slug(s){return String(s??'').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'')}
 function setCount(n){
  const el=document.getElementById('count');
  if(el){el.textContent=n+' paper'+(n===1?'':'s');el.dataset.n=String(n);}return el;
@@ -277,18 +281,18 @@ function render(){
  let rows=PAPERS.filter(p=>{
   if(activeCat && !(p.categories||[]).includes(activeCat)) return false;
   if(!q) return true;
-  const hay=[p.title,p.arxiv_id,(p.authors||[]).join(' '),(p.categories||[]).join(' '),p.summary].join(' ').toLowerCase();
+  const hay=[p.title,p.arxiv_id,(p.authors||[]).join(' '),(p.categories||[]).join(' '),(p.submitted_at||'').slice(0,4),p.summary].join(' ').toLowerCase();
   return hay.includes(q);
  });
  setCount(rows.length);
  const list=document.getElementById('list');
  if(!rows.length){list.innerHTML='<div class="empty"><b>No matches.</b>Nothing in the verified catalog fits that search.<span class="hint">Try a shorter term, or clear the category filter</span></div>';return}
  list.innerHTML=rows.map(p=>`
-  <article class="paper">
-   <span class="id">${esc(p.arxiv_id)}</span>
+  <article class="paper" id="p-${esc(slug(p.arxiv_id))}">
+   <span class="id"><a class="permalink" href="#p-${esc(slug(p.arxiv_id))}" title="Permanent link to this paper">${esc(p.arxiv_id)}</a></span>
    <h2><a href="${esc(p.abs_url)}" target="_blank" rel="noopener">${esc(p.title)}</a></h2>
    <div class="authors">${esc((p.authors||[]).join(', '))}</div>
-   <div class="subline">submitted ${esc((p.submitted_at||'').slice(0,10))} · ingested ${esc((p.ingested_at||'').slice(0,10))}</div>
+   <div class="subline">submitted ${esc(((p.submitted_at||'').slice(0,10))||'date not published')} · ingested ${esc((p.ingested_at||'').slice(0,10))}</div>
    ${p.summary?`<p class="summary">${esc(p.summary)}</p>`:''}
    <ul class="badges">
     ${(p.categories||[]).map(c=>`<li class="badge cat">${esc(c)}</li>`).join('')}
@@ -298,6 +302,7 @@ function render(){
    <div class="links">
     <a href="${esc(p.abs_url)}" target="_blank" rel="noopener">arXiv abstract <span class="ar">&#8599;</span></a>
     <a href="${esc(p.pdf_url)}" target="_blank" rel="noopener">PDF <span class="ar">&#8599;</span></a>
+    ${p.source_url && p.source_url!==p.abs_url ? `<a href="${esc(p.source_url)}" target="_blank" rel="noopener">Publisher source <span class="ar">&#8599;</span></a>` : ''}
    </div>
   </article>`).join('');
 }
@@ -317,6 +322,10 @@ async function load(){
   const r=await fetch('papers.json');
   PAPERS=await r.json();
   renderStats();renderChips();render();
+  if(location.hash){
+   const target=document.getElementById(location.hash.slice(1));
+   if(target) target.scrollIntoView({block:'center'});
+  }
  }catch(e){
   document.getElementById('list').innerHTML='<div class="failed"><b>Failed to load catalog.</b>The static catalog could not be fetched. Nothing is hidden — the file is simply unreachable right now.</div>';
  }

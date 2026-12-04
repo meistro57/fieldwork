@@ -10,18 +10,25 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"fieldwork/internal/version"
 )
 
 const (
 	defaultBaseURL        = "https://export.arxiv.org/api/query"
-	defaultUserAgent      = "fieldwork/1.0 (https://github.com/meistro57/fieldwork)"
+	defaultUserAgent      = version.UserAgent
 	defaultRequestSpacing = 3 * time.Second
 	max429Retries         = 3
 	initial429Backoff     = 60 * time.Second
 )
 
 type Paper struct {
-	ID          string
+	ID string
+	// ResolvedID is the ID the source actually returned, which may carry a
+	// version suffix the caller did not ask for (request "2401.12345" ->
+	// resolved "2401.12345v2"). Empty when the source has no separate notion
+	// of a resolved identity, in which case ID is authoritative.
+	ResolvedID  string
 	Title       string
 	Authors     []string
 	Abstract    string
@@ -132,15 +139,22 @@ func (c *Client) FetchByIDs(ctx context.Context, ids []string) ([]Paper, error) 
 }
 
 func (c *Client) query(ctx context.Context, params url.Values) ([]Paper, error) {
+	papers, _, err := c.queryWithTotal(ctx, params)
+	return papers, err
+}
+
+// queryWithTotal issues one arXiv API request and returns the parsed entries
+// plus the feed's reported total match count (0 when the feed omits it).
+func (c *Client) queryWithTotal(ctx context.Context, params url.Values) ([]Paper, int, error) {
 	endpoint := strings.TrimRight(c.BaseURL, "?") + "?" + params.Encode()
 	for attempt := 0; ; attempt++ {
 		if err := c.waitForRateLimit(ctx); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 		if err != nil {
-			return nil, fmt.Errorf("build request: %w", err)
+			return nil, 0, fmt.Errorf("build request: %w", err)
 		}
 		if strings.TrimSpace(c.UserAgent) != "" {
 			req.Header.Set("User-Agent", c.UserAgent)
@@ -148,14 +162,14 @@ func (c *Client) query(ctx context.Context, params url.Values) ([]Paper, error) 
 
 		resp, err := c.HTTPClient.Do(req)
 		if err != nil {
-			return nil, fmt.Errorf("request arXiv API: %w", err)
+			return nil, 0, fmt.Errorf("request arXiv API: %w", err)
 		}
 
 		if resp.StatusCode == http.StatusTooManyRequests {
 			if attempt >= max429Retries {
 				errResp := buildStatusError(resp)
 				resp.Body.Close()
-				return nil, errResp
+				return nil, 0, errResp
 			}
 
 			waitDuration := parseRetryAfter(resp.Header.Get("Retry-After"))
@@ -165,7 +179,7 @@ func (c *Client) query(ctx context.Context, params url.Values) ([]Paper, error) 
 			resp.Body.Close()
 
 			if err := waitWithContext(ctx, waitDuration); err != nil {
-				return nil, err
+				return nil, 0, err
 			}
 			continue
 		}
@@ -173,29 +187,30 @@ func (c *Client) query(ctx context.Context, params url.Values) ([]Paper, error) 
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			errResp := buildStatusError(resp)
 			resp.Body.Close()
-			return nil, errResp
+			return nil, 0, errResp
 		}
 
 		data, err := io.ReadAll(resp.Body)
 		resp.Body.Close()
 		if err != nil {
-			return nil, fmt.Errorf("read arXiv response: %w", err)
+			return nil, 0, fmt.Errorf("read arXiv response: %w", err)
 		}
 
 		var feed atomFeed
 		if err := xml.Unmarshal(data, &feed); err != nil {
-			return nil, fmt.Errorf("parse arXiv atom feed: %w", err)
+			return nil, 0, fmt.Errorf("parse arXiv atom feed: %w", err)
 		}
 
 		papers := make([]Paper, 0, len(feed.Entries))
 		for _, entry := range feed.Entries {
 			submitted, err := time.Parse(time.RFC3339, strings.TrimSpace(entry.Published))
 			if err != nil {
-				return nil, fmt.Errorf("parse submitted timestamp for %q: %w", entry.ID, err)
+				return nil, 0, fmt.Errorf("parse submitted timestamp for %q: %w", entry.ID, err)
 			}
 
 			paper := Paper{
 				ID:          extractArxivID(entry.ID),
+				ResolvedID:  extractArxivID(entry.ID),
 				Title:       collapseWhitespace(entry.Title),
 				Authors:     extractAuthors(entry.Authors),
 				Abstract:    collapseWhitespace(entry.Summary),
@@ -211,7 +226,7 @@ func (c *Client) query(ctx context.Context, params url.Values) ([]Paper, error) 
 			papers = append(papers, paper)
 		}
 
-		return papers, nil
+		return papers, feed.TotalResults, nil
 	}
 }
 
@@ -283,7 +298,8 @@ func buildStatusError(resp *http.Response) error {
 }
 
 type atomFeed struct {
-	Entries []atomEntry `xml:"entry"`
+	TotalResults int         `xml:"totalResults"`
+	Entries      []atomEntry `xml:"entry"`
 }
 
 type atomEntry struct {

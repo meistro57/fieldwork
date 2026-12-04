@@ -12,11 +12,12 @@ import (
 	"time"
 
 	"fieldwork/internal/arxiv"
+	"fieldwork/internal/version"
 )
 
 const (
 	defaultBaseURL        = "https://rss.arxiv.org/rss"
-	defaultUserAgent      = "fieldwork/1.0 (https://github.com/meistro57/fieldwork)"
+	defaultUserAgent      = version.UserAgent
 	defaultRequestSpacing = 1 * time.Second
 )
 

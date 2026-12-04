@@ -1,6 +1,9 @@
 # AGENTS Guide for FIELDWORK
 
 ## Repository State
+Version 0.5.0 lives in `internal/version` (single source for the CLI
+`--version`/`status` output and every outbound `User-Agent`); bump it there and
+add a matching `CHANGELOG.md` release heading.
 Milestones 0–4 are complete: harvest → parse (Marker) → embed (OpenRouter `google/gemini-embedding-2`) → Qdrant. Next: M5 resumable queue/progress, M6 query.
 
 Observed top-level files/directories:
@@ -40,6 +43,17 @@ Observed top-level files/directories:
 
 ## CLI Behavior (Current)
 - `fieldwork dig`
+  - Selectors (mutually exclusive `--arxiv-id` / `--query`; neither = RSS feed):
+    `--arxiv-id` resolves explicit IDs through the arXiv API, `--query` runs a
+    keyword search with `--category`/`--since`/`--until`/`--sort`/`--sort-order`
+    refinements, `--dry-run` previews either with one metadata request and no
+    writes. With a selector, parse/embed only see the selected papers.
+  - Repeat runs are idempotent: papers already parsed/embedded at the requested
+    version are counted `completed` and untouched (`--force` overrides); a
+    recorded `embedded_at` without `embed_error` counts as completion even if
+    the status key was lost. Version upgrades upgrade the existing key in place
+    after copying the old version into `superseded_*` meta plus on-disk copies
+    of the parse artifact and PDF.
   - `--phase harvest` executes Milestone 1 pipeline.
   - `--phase parse` parses papers in status `downloaded` (plus `parsed`/`failed` with `--force`).
   - `--phase embed` embeds papers in status `parsed` (plus `done` with `--force`) → status `done`.
@@ -139,10 +153,16 @@ Gotcha: `fieldwork status` exits non-zero if any service is unhealthy.
 ## Non-Obvious Gotchas
 - Harvest requires live network access to arXiv RSS feeds (default) unless tests/mocks are used.
 - arXiv IDs include version suffixes (example: `2401.12345v1`), and that exact ID is used for PDF filename and Redis key segment.
-- `--force` affects parsing only; harvest still skips existing PDFs.
+- `--force` now affects harvest too: it re-downloads and re-runs papers already parsed/embedded at the same version.
 - Parsing depends on the marker service; the first parse after startup waits for model load (several GB download on first ever run, cached in `marker_models` volume).
 - Compose publishes Marker on host port 8010 by default because 8000 is commonly taken.
 - If Marker runs in a container with a different mount path, set `MARKER_PDF_ROOT` so parse requests use container-visible PDF paths.
+
+## Research Library (GitHub Pages)
+- `site/` is a static render of `site/papers.json`; `https://meistro57.github.io/fieldwork/` deploys it on push to `main`.
+- Regenerate with `make site` (needs live Qdrant + Redis); validate offline with `make site-check` (`gen_catalog.py --check`: schema, verified gate, URL provenance, lane sums, ordering, canonical serialization).
+- Publish with `scripts/publish_site.sh` (flock-coalesced, skips unchanged commits, `--commit`/`--push` opt-in).
+- The gate: a paper publishes only when status is `done` or `embedded_at` exists with no `embed_error`.
 
 ## Auditing the Collection
 - Audit payloads through the Qdrant API (`fieldwork verify`, or `scroll`/`count` with filters), never by parsing snapshot `.tar` segment bytes: Qdrant's on-disk payload storage is its own binary format and can contain superseded point versions, so raw field counts are meaningless.
