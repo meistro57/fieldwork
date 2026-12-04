@@ -189,7 +189,7 @@ Use `.env.example` as the base runtime config. Parse and embed settings:
 |---|---|---|
 | `MARKER_SERVICE_URL` | `http://localhost:8010` | Where the CLI calls Marker |
 | `MARKER_HOST_PORT` | `8010` | Host port compose publishes Marker on |
-| `MARKER_SERVICE_TIMEOUT_SECONDS` | `600` | Per-paper parse timeout |
+| `MARKER_SERVICE_TIMEOUT_SECONDS` | `3600` | Per-paper parse timeout (outer leash; see `.env.example`). Code fallback is 600 if unset. Override per-run with `--marker-timeout`. |
 | `MARKER_PDF_ROOT` | (unset) | PDF dir as the Marker container sees it (`/data/pdfs`) |
 | `PDF_CACHE_DIR` | `./data/pdfs` | PDF dir on the host |
 | `PARSED_DIR` | `./data/parsed` | Parse result JSON output |

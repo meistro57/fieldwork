@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"fieldwork/config"
 	"fieldwork/internal/arxiv"
 	"fieldwork/internal/store"
 
@@ -116,5 +117,39 @@ func TestIDSetAndFilterIDs(t *testing.T) {
 	caseTarget := idSet([]string{"HEP-TH/0002034V2"})
 	if got := filterIDs([]string{"hep-th/0002034v2"}, caseTarget); len(got) != 1 {
 		t.Fatalf("case-insensitive filter failed: %v", got)
+	}
+}
+
+func TestEffectiveMarkerTimeout(t *testing.T) {
+	cases := []struct {
+		name       string
+		configured int
+		override   int
+		want       int
+	}{
+		{"configured only", 3600, 0, 3600},
+		{"override wins", 3600, 900, 900},
+		{"override above configured", 600, 3600, 3600},
+		{"negative override ignored", 3600, -5, 3600},
+		{"zero configured passes through", 0, 0, 0},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := effectiveMarkerTimeout(c.configured, c.override); got != c.want {
+				t.Fatalf("effectiveMarkerTimeout(%d, %d) = %d, want %d", c.configured, c.override, got, c.want)
+			}
+		})
+	}
+}
+
+// The flag must exist and default to 0, so "no flag" means "use configured".
+func TestMarkerTimeoutFlagRegistered(t *testing.T) {
+	cmd := newDigCommand(&config.Config{})
+	f := cmd.Flags().Lookup("marker-timeout")
+	if f == nil {
+		t.Fatal("--marker-timeout flag is not registered")
+	}
+	if f.DefValue != "0" {
+		t.Fatalf("--marker-timeout default = %q, want 0", f.DefValue)
 	}
 }

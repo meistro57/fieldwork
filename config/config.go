@@ -40,18 +40,23 @@ func Load() (*Config, error) {
 	_ = godotenv.Load()
 
 	cfg := &Config{
-		ArxivCategories:               getCSV("ARXIV_CATEGORIES", "quant-ph,gr-qc,hep-th,hep-ph,math-ph,cond-mat"),
-		ArxivPaperLimit:               getInt("ARXIV_PAPER_LIMIT", 50),
-		ArxivRateLimitSeconds:         getInt("ARXIV_RATE_LIMIT_SECONDS", 3),
-		OpenRouterAPIKey:              strings.TrimSpace(os.Getenv("OPENROUTER_API_KEY")),
-		OpenRouterBaseURL:             getString("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1"),
-		EmbeddingModel:                getString("EMBEDDING_MODEL", "google/gemini-embedding-2"),
-		EmbeddingDimensions:           getInt("EMBEDDING_DIMENSIONS", 3072),
-		EmbedBatchSize:                getInt("EMBED_BATCH_SIZE", 16),
-		ChunkTokens:                   getInt("CHUNK_TOKENS", 512),
-		ChunkOverlapTokens:            getInt("CHUNK_OVERLAP_TOKENS", 64),
-		MaxChartsPerPaper:             getInt("MAX_CHARTS_PER_PAPER", 40),
-		MarkerServiceURL:              getString("MARKER_SERVICE_URL", "http://localhost:8000"),
+		ArxivCategories:       getCSV("ARXIV_CATEGORIES", "quant-ph,gr-qc,hep-th,hep-ph,math-ph,cond-mat"),
+		ArxivPaperLimit:       getInt("ARXIV_PAPER_LIMIT", 50),
+		ArxivRateLimitSeconds: getInt("ARXIV_RATE_LIMIT_SECONDS", 3),
+		OpenRouterAPIKey:      strings.TrimSpace(os.Getenv("OPENROUTER_API_KEY")),
+		OpenRouterBaseURL:     getString("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1"),
+		EmbeddingModel:        getString("EMBEDDING_MODEL", "google/gemini-embedding-2"),
+		EmbeddingDimensions:   getInt("EMBEDDING_DIMENSIONS", 3072),
+		EmbedBatchSize:        getInt("EMBED_BATCH_SIZE", 16),
+		ChunkTokens:           getInt("CHUNK_TOKENS", 512),
+		ChunkOverlapTokens:    getInt("CHUNK_OVERLAP_TOKENS", 64),
+		MaxChartsPerPaper:     getInt("MAX_CHARTS_PER_PAPER", 40),
+		MarkerServiceURL:      getString("MARKER_SERVICE_URL", "http://localhost:8000"),
+		// 600 is the last-resort fallback for when the env var is absent, NOT a
+		// recommended operating point. Chart-heavy papers parse for 1232-1432s, so
+		// deployments set MARKER_SERVICE_TIMEOUT_SECONDS well above this (3600 is the
+		// documented value in .env.example). Do not "align" this to the deployed value:
+		// the fallback and the operating value answer different questions.
 		MarkerServiceTimeoutSeconds:   getInt("MARKER_SERVICE_TIMEOUT_SECONDS", 600),
 		QdrantURL:                     getString("QDRANT_URL", "http://localhost:6333"),
 		QdrantCollection:              getString("QDRANT_COLLECTION", "fieldwork"),

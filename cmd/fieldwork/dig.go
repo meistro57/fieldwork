@@ -35,6 +35,9 @@ func newDigCommand(cfg *config.Config) *cobra.Command {
 		limit    int
 		force    bool
 		workers  int
+		// markerTimeout overrides MARKER_SERVICE_TIMEOUT_SECONDS for this run
+		// (seconds). Zero means "use the configured value".
+		markerTimeout int
 	)
 
 	cmd := &cobra.Command{
@@ -91,7 +94,7 @@ With --force, parse also re-runs parsed/failed papers and embed also re-runs don
 				}
 			}
 			if phase == "parse" || phase == "full" {
-				if err := runParse(ctx, out, cfg, redisStore, force, target, stats); err != nil {
+				if err := runParse(ctx, out, cfg, redisStore, force, target, markerTimeout, stats); err != nil {
 					return err
 				}
 			}
@@ -117,6 +120,7 @@ With --force, parse also re-runs parsed/failed papers and embed also re-runs don
 	cmd.Flags().IntVar(&limit, "limit", cfg.ArxivPaperLimit, "maximum papers to harvest (RSS/category only)")
 	cmd.Flags().BoolVar(&force, "force", false, "re-run papers already past this phase")
 	cmd.Flags().IntVar(&workers, "workers", 0, "concurrent papers during embed (default PIPELINE_WORKERS)")
+	cmd.Flags().IntVar(&markerTimeout, "marker-timeout", 0, "per-paper marker parse timeout in seconds (overrides MARKER_SERVICE_TIMEOUT_SECONDS; 0 = use configured)")
 
 	return cmd
 }
@@ -157,7 +161,18 @@ func runHarvestByIDs(ctx context.Context, out io.Writer, cfg *config.Config, s *
 
 // -------------------------------------------------------------------- parse
 
-func runParse(ctx context.Context, out io.Writer, cfg *config.Config, s *store.RedisStore, force bool, target map[string]bool, stats map[string]any) error {
+// effectiveMarkerTimeout resolves the per-paper parse timeout: an explicit
+// --marker-timeout wins, otherwise the configured value is used. Zero and
+// negative must never be forwarded to marker.NewClient, whose own <=0 fallback
+// (600s) would then silently override a deliberate deployment setting.
+func effectiveMarkerTimeout(configured, override int) int {
+	if override > 0 {
+		return override
+	}
+	return configured
+}
+
+func runParse(ctx context.Context, out io.Writer, cfg *config.Config, s *store.RedisStore, force bool, target map[string]bool, markerTimeoutOverride int, stats map[string]any) error {
 	statuses := []string{"downloaded"}
 	if force {
 		statuses = append(statuses, "parsed", "failed")
@@ -171,9 +186,16 @@ func runParse(ctx context.Context, out io.Writer, cfg *config.Config, s *store.R
 		fmt.Fprintln(out, "parse: nothing to do (no papers with status downloaded; --force re-parses)")
 		return nil
 	}
-	fmt.Fprintf(out, "parse: %d paper(s) queued (force=%t, marker=%s)\n", len(ids), force, cfg.MarkerServiceURL)
+	// The timeout is an outer leash, not the failure detector: it exists so a
+	// genuinely stuck parse does not wait forever, and nothing else. Progress is
+	// judged by watching PARSED_DIR grow, because a chart-heavy parse is legitimately
+	// CPU-busy for 20+ minutes and a flat CPU reading cannot distinguish that from a
+	// spin. Observed ceiling on the curated corpus is 1232-1432s per chart-heavy
+	// paper; that is why the documented operating value is well above 600s.
+	timeoutSeconds := effectiveMarkerTimeout(cfg.MarkerServiceTimeoutSeconds, markerTimeoutOverride)
+	fmt.Fprintf(out, "parse: %d paper(s) queued (force=%t, marker=%s, timeout=%ds)\n", len(ids), force, cfg.MarkerServiceURL, timeoutSeconds)
 
-	client := marker.NewClient(cfg.MarkerServiceURL, time.Duration(cfg.MarkerServiceTimeoutSeconds)*time.Second)
+	client := marker.NewClient(cfg.MarkerServiceURL, time.Duration(timeoutSeconds)*time.Second)
 	// Marker may run in a container that sees the PDF cache at a different
 	// path (MARKER_PDF_ROOT); the host still checks PDFCacheDir.
 	markerRoot := cfg.PDFCacheDir
