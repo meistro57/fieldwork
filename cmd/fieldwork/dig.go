@@ -32,6 +32,7 @@ func newDigCommand(cfg *config.Config) *cobra.Command {
 		phase        string
 		category     string
 		arxivIDFlags []string
+		doiFlags     []string
 		query        string
 		sortBy       string
 		sortOrder    string
@@ -58,6 +59,7 @@ Selection (harvest phase; parse/embed are restricted to the same selection):
   (none)               latest papers from the configured arXiv RSS feeds
   --arxiv-id a,b,c     explicit arXiv IDs (versioned, unversioned, or legacy)
   --query "terms"      arXiv keyword search over title/abstract/full text
+  --doi a,b            explicit DOIs (dry-run metadata/OA preview only)
 
 Without a selector the pipeline processes the normal RSS backlog. With one, it
 only ever touches the selected papers. --dry-run previews a selection with a
@@ -70,11 +72,21 @@ harvest skips papers already parsed or embedded at the requested version, so a
 repeated run costs nothing.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			arxivIDs := strings.Join(arxivIDFlags, ",")
+			dois := strings.Join(doiFlags, ",")
 			if category != "" && arxivIDs != "" {
 				return fmt.Errorf("--category and --arxiv-id are mutually exclusive (targeted ingestion uses explicit IDs, not a category filter)")
 			}
 			if arxivIDs != "" && query != "" {
 				return fmt.Errorf("--arxiv-id and --query are mutually exclusive selectors; pass one of them")
+			}
+			if dois != "" && (arxivIDs != "" || query != "") {
+				return fmt.Errorf("--doi is mutually exclusive with --arxiv-id and --query")
+			}
+			if dois != "" && category != "" {
+				return fmt.Errorf("--doi and --category are mutually exclusive")
+			}
+			if dois != "" && !dryRun {
+				return fmt.Errorf("--doi requires --dry-run in this installment")
 			}
 			if query == "" {
 				for name, value := range map[string]string{"--sort": sortBy, "--sort-order": sortOrder, "--since": since, "--until": until} {
@@ -83,14 +95,21 @@ repeated run costs nothing.`,
 					}
 				}
 			}
-			if dryRun && query == "" && arxivIDs == "" {
-				return fmt.Errorf("--dry-run needs --query or --arxiv-id so there is a selection to preview")
+			if dryRun && query == "" && arxivIDs == "" && dois == "" {
+				return fmt.Errorf("--dry-run needs --query, --arxiv-id or --doi so there is a selection to preview")
 			}
 
 			switch phase {
 			case "harvest", "parse", "embed", "full":
 			default:
 				return fmt.Errorf("unsupported phase %q (allowed: harvest, parse, embed, full)", phase)
+			}
+
+			ctx := cmd.Context()
+			out := cmd.OutOrStdout()
+
+			if dois != "" {
+				return runDOIDryRun(ctx, out, dois, phase)
 			}
 
 			ids, err := splitIDs(arxivIDs)
@@ -101,9 +120,6 @@ repeated run costs nothing.`,
 			if err != nil {
 				return err
 			}
-
-			ctx := cmd.Context()
-			out := cmd.OutOrStdout()
 
 			redisStore, err := store.NewRedisStore(cfg.RedisURL)
 			if err != nil {
@@ -185,6 +201,7 @@ repeated run costs nothing.`,
 	cmd.Flags().StringVar(&phase, "phase", "full", "pipeline phase: harvest | parse | embed | full")
 	cmd.Flags().StringVar(&category, "category", "", "override arXiv category filter (harvest; RSS feed override, or search filter with --query; ignored with --arxiv-id)")
 	cmd.Flags().StringArrayVar(&arxivIDFlags, "arxiv-id", nil, "arXiv ID for targeted ingestion, comma-separated and/or repeated (e.g. 2401.12345,hep-th/0002034v2); mutually exclusive with --category and --query")
+	cmd.Flags().StringArrayVar(&doiFlags, "doi", nil, "DOI for a dry-run metadata/OA preview, comma-separated and/or repeated; mutually exclusive with --arxiv-id, --query and --category; requires --dry-run")
 	cmd.Flags().StringVar(&query, "query", "", "arXiv keyword search selector (all terms must match); mutually exclusive with --arxiv-id")
 	cmd.Flags().StringVar(&sortBy, "sort", "", "search ordering: relevance (default) | submitted | updated")
 	cmd.Flags().StringVar(&sortOrder, "sort-order", "", "search sort direction: ascending | descending (default descending)")
