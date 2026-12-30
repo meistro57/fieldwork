@@ -182,7 +182,13 @@ func (c *Client) Fetch(ctx context.Context, rawDOI string) (*Work, error) {
 	if err != nil {
 		return nil, err
 	}
-	work.DOI = doi
+	// A response whose DOI does not match the one requested is not this
+	// paper's metadata. Silently overwriting work.DOI with the requested value
+	// would hide a redirected or mismatched record behind the right-looking
+	// id, so reject it instead.
+	if work.DOI != doi {
+		return nil, fmt.Errorf("%w: requested DOI %s, response DOI %s", ErrMalformedResponse, doi, work.DOI)
+	}
 	return work, nil
 }
 
@@ -272,8 +278,12 @@ func publicationDate(candidates ...json.RawMessage) string {
 		}
 		month := datePart(parts, 1)
 		day := datePart(parts, 2)
-		if day >= 1 && day <= 31 && month >= 1 && month <= 12 {
-			return fmt.Sprintf("%04d-%02d-%02d", year, month, day)
+		// Round-trip through time.Date so the validation is calendar-correct:
+		// 2024-02-31 is not a date, and must fall back rather than be emitted.
+		if month >= 1 && month <= 12 && day >= 1 && day <= 31 {
+			if t := time.Date(year, time.Month(month), day, 0, 0, 0, 0, time.UTC); t.Year() == year && int(t.Month()) == month && t.Day() == day {
+				return fmt.Sprintf("%04d-%02d-%02d", year, month, day)
+			}
 		}
 		if month >= 1 && month <= 12 {
 			return fmt.Sprintf("%04d-%02d", year, month)

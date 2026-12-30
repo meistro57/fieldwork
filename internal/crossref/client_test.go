@@ -2,6 +2,7 @@ package crossref
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -142,6 +143,37 @@ func TestFetchErrors(t *testing.T) {
 	}
 }
 
+func TestFetchRejectsMismatchedDOI(t *testing.T) {
+	// The response carries a different (but well-formed) DOI than the one
+	// requested. Fetch must refuse it rather than relabel the record.
+	body := `{"status":"ok","message":{"DOI":"10.1234/other","title":["Wrong paper"]}}`
+	client := mockClient(http.StatusOK, body, nil)
+	work, err := client.Fetch(context.Background(), "10.1234/wanted")
+	if work != nil {
+		t.Fatalf("work = %#v; want nil on DOI mismatch", work)
+	}
+	if !errors.Is(err, ErrMalformedResponse) {
+		t.Fatalf("error = %v; want ErrMalformedResponse", err)
+	}
+	if !strings.Contains(err.Error(), "10.1234/wanted") || !strings.Contains(err.Error(), "10.1234/other") {
+		t.Fatalf("error should name both DOIs, got %v", err)
+	}
+}
+
+func TestFetchAcceptsCaseInsensitiveDOIMatch(t *testing.T) {
+	// Crossref may echo the DOI with different letter case; that is the same
+	// DOI and must not be rejected.
+	body := `{"status":"ok","message":{"DOI":"10.5555/ABC.1","title":["A Test Paper"]}}`
+	client := mockClient(http.StatusOK, body, nil)
+	work, err := client.Fetch(context.Background(), "10.5555/abc.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if work.DOI != "10.5555/abc.1" {
+		t.Fatalf("DOI = %q", work.DOI)
+	}
+}
+
 func TestFetchCancelledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -167,5 +199,37 @@ func TestFetchHTTPTestServer(t *testing.T) {
 	}
 	if work.Title != "Server title" {
 		t.Fatalf("title = %q", work.Title)
+	}
+}
+
+func TestPublicationDateValidation(t *testing.T) {
+	cases := map[string]string{
+		`{"date-parts":[[2024,3,14]]}`: "2024-03-14",
+		`{"date-parts":[[2024,2,31]]}`: "2024-02",
+		`{"date-parts":[[2024,2,29]]}`: "2024-02-29",
+		`{"date-parts":[[2023,2,29]]}`: "2023-02",
+		`{"date-parts":[[2024,13,1]]}`: "2024",
+		`{"date-parts":[[2024]]}`:      "2024",
+		`{"date-parts":[[]]}`:          "",
+	}
+	for raw, want := range cases {
+		if got := publicationDate(json.RawMessage(raw)); got != want {
+			t.Fatalf("publicationDate(%s) = %q; want %q", raw, got, want)
+		}
+	}
+}
+
+func TestNormalizeDOIRealWorldShapes(t *testing.T) {
+	// Shapes that actually occur in the wild: SICI-style punctuation,
+	// parentheses, and a long suffix.
+	for _, in := range []string{
+		"10.1111/phc3.70073",
+		"https://doi.org/10.1111/phc3.70073",
+		"10.1002/(SICI)1097-4571(199205)43:4<300::AID-ASI8>3.0.CO;2-0",
+		"10.1007/s00442-024-05601-3",
+	} {
+		if _, err := NormalizeDOI(in); err != nil {
+			t.Fatalf("NormalizeDOI(%q) = %v; want accept", in, err)
+		}
 	}
 }
